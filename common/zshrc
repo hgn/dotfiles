@@ -219,7 +219,7 @@ alias v='vim'
 alias vimdiff='nvim -d'
 
 alias mutt='neomutt'
-alias mutt-offline='mutt -F ~/.mutt/muttrc-offline'
+mutt-offline() { neomutt -F ~/.mutt/muttrc-offline "$@"; (email-sync --fast >/dev/null 2>&1 &); }
 alias mutt-offline-resync='email-sync >/dev/null 2>&1 &; mutt -F ~/.mutt/muttrc-offline; email-sync'
 
 alias bat='batcat --color=auto -pp'

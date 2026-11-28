@@ -598,17 +598,22 @@ second-brain() {
             ;;
     esac
 
+    local -a mail_binds=()
+    [[ -d "$HOME/.local/share/notmuch" ]] && mail_binds+=(-w "$HOME/.local/share/notmuch")
+    [[ -e "$HOME/.mbsyncrc" ]]            && mail_binds+=(-r "$HOME/.mbsyncrc")
+    [[ -d "$HOME/.offlineimap" ]]         && mail_binds+=(-w "$HOME/.offlineimap")
+    [[ -e "$HOME/.offlineimaprc" ]]       && mail_binds+=(-r "$HOME/.offlineimaprc")
+
     cd /home/pfeifer/src/own/misc/second-brain || return
     GIT_SSH_COMMAND="ssh -F /dev/null -o IdentitiesOnly=yes -i $HOME/.ssh/id_rsa -o UserKnownHostsFile=$HOME/.ssh/known_hosts" \
     "$runner" \
         -w "$HOME/.mail" \
         -w "$HOME/documents" \
         -r "$HOME/.notmuch-config" \
-        -w "$HOME/.offlineimap" \
         -w "$HOME/.mutt" \
-        -r "$HOME/.offlineimaprc" \
         -r "$HOME/.config" \
         -r "$HOME/src/own/misc/mcp-server-notmuch" \
+        "${mail_binds[@]}" \
         "${signal_binds[@]}" \
         "${agent_args[@]}" "$@"
 }

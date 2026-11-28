@@ -1,9 +1,9 @@
 [Unit]
-Description=Run email-sync every 15 minutes
+Description=Run full email-sync (lists + classify + cleanup) on login and every 30 minutes
 
 [Timer]
-OnBootSec=2min
-OnUnitInactiveSec=15min
+OnStartupSec=60s
+OnUnitInactiveSec=30min
 RandomizedDelaySec=60s
 Persistent=true
 

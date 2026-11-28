@@ -18,6 +18,7 @@ link hosts/devnull/mimeapps.list        "$HOME/.config/mimeapps.list"
 # Host-specific helper scripts
 link hosts/devnull/bin/audio-output     "$HOME/.local/bin/audio-output"
 
-# Background email-sync systemd user timer (desktop only)
-link hosts/devnull/systemd/user/email-sync.service "$HOME/.config/systemd/user/email-sync.service"
-link hosts/devnull/systemd/user/email-sync.timer   "$HOME/.config/systemd/user/email-sync.timer"
+# Background email-sync timer & IMAP IDLE push listener (desktop)
+link hosts/devnull/systemd/user/email-sync.service   "$HOME/.config/systemd/user/email-sync.service"
+link hosts/devnull/systemd/user/email-sync.timer     "$HOME/.config/systemd/user/email-sync.timer"
+link hosts/devnull/systemd/user/goimapnotify.service "$HOME/.config/systemd/user/goimapnotify.service"

@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+FAST=0
+if [[ "${1:-}" == "--fast" || "${1:-}" == "-f" ]]; then
+    FAST=1
+fi
+
 LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/email-sync.lock"
 exec 9>"$LOCK_FILE"
 if ! flock -n 9; then
@@ -11,12 +16,25 @@ fi
 INTERACTIVE=0
 [[ -t 1 ]] && INTERACTIVE=1
 
-echo -e "Starting email-sync: \e[32msynchronizing\e[0m emails via offlineimap..."
-START_TIME=$(date +%s.%N)
-MAIL_DIR=$(notmuch config get database.path 2>/dev/null || echo "$HOME/.mail")
-NM_DB="$MAIL_DIR/.notmuch"
+USE_MBSYNC=0
+if command -v mbsync >/dev/null 2>&1 && [[ -r "$HOME/.mbsyncrc" ]]; then
+    USE_MBSYNC=1
+fi
 
-if [[ $INTERACTIVE -eq 1 ]]; then
+SYNC_TOOL=$([[ $USE_MBSYNC -eq 1 ]] && echo "mbsync" || echo "offlineimap")
+SYNC_TARGET=$([[ $FAST -eq 1 ]] && echo "personal" || echo "main")
+
+echo -e "Starting email-sync: \e[32msynchronizing\e[0m emails via ${SYNC_TOOL} (${SYNC_TARGET})..."
+START_TIME=$(date +%s.%N)
+MAIL_DIR=$(notmuch config get database.mail_root 2>/dev/null || echo "$HOME/.mail")
+DB_PATH=$(notmuch config get database.path 2>/dev/null || echo "$MAIL_DIR")
+if [[ "$DB_PATH" == "$MAIL_DIR" ]]; then
+    NM_DB="$MAIL_DIR/.notmuch"
+else
+    NM_DB="$DB_PATH"
+fi
+
+if [[ $INTERACTIVE -eq 1 && $FAST -eq 0 ]]; then
     MAIL_SIZE_BEFORE=$(du -sk "$MAIL_DIR" 2>/dev/null | awk '{print $1}')
     NM_SIZE_BEFORE=$(du -sk "$NM_DB" 2>/dev/null | awk '{print $1}')
 fi
@@ -28,7 +46,12 @@ fi
 
 BEFORE=$(notmuch count)
 O_START=$(date +%s.%N)
-offlineimap -o -u quiet
+if [[ $USE_MBSYNC -eq 1 ]]; then
+    mbsync -q "$SYNC_TARGET"
+    notmuch new --quiet
+else
+    offlineimap -o -u quiet
+fi
 O_END=$(date +%s.%N)
 O_ELAPSED=$(awk -v t1="$O_START" -v t2="$O_END" 'BEGIN{printf "%.2f", t2-t1}')
 AFTER=$(notmuch count)
@@ -40,28 +63,35 @@ else
     echo -e "    no new emails in \e[36m$O_ELAPSED\e[0m seconds"
 fi
 
-~/bin/email-classify
+if [[ $FAST -eq 0 ]]; then
+    ~/bin/email-classify
 
-KILLED=$(notmuch count tag:killed)
-if [ "$KILLED" -gt 0 ]; then
-    ~/bin/email-cleanup
-    offlineimap -o -u quiet
-fi
+    KILLED=$(notmuch count tag:killed)
+    if [ "$KILLED" -gt 0 ]; then
+        ~/bin/email-cleanup
+        if [[ $USE_MBSYNC -eq 1 ]]; then
+            # Only push local deletions/flag changes back to IMAP (much faster than full re-sync)
+            mbsync -q --push main
+        else
+            offlineimap -o -u quiet
+        fi
+    fi
 
-if [ "$DIFF" -gt 0 ]; then
-    ~/bin/email-import-contact-from-maildir.py
-fi
+    if [ "$DIFF" -gt 0 ]; then
+        ~/bin/email-import-contact-from-maildir.py
+    fi
 
-# Compact the notmuch Xapian database once every 30 days to reclaim freed blocks
-COMPACT_STAMP="${XDG_STATE_HOME:-$HOME/.local/state}/notmuch-last-compact"
-NOW_TS=$(date +%s)
-LAST_COMPACT=0
-[[ -r "$COMPACT_STAMP" ]] && LAST_COMPACT=$(cat "$COMPACT_STAMP" 2>/dev/null || echo 0)
-if (( NOW_TS - LAST_COMPACT >= 30 * 86400 )); then
-    echo -e "Compacting notmuch database (monthly maintenance)..."
-    if notmuch compact --quiet; then
-        mkdir -p "$(dirname "$COMPACT_STAMP")"
-        printf '%s\n' "$NOW_TS" > "$COMPACT_STAMP"
+    # Compact the notmuch Xapian database once every 30 days to reclaim freed blocks
+    COMPACT_STAMP="${XDG_STATE_HOME:-$HOME/.local/state}/notmuch-last-compact"
+    NOW_TS=$(date +%s)
+    LAST_COMPACT=0
+    [[ -r "$COMPACT_STAMP" ]] && LAST_COMPACT=$(cat "$COMPACT_STAMP" 2>/dev/null || echo 0)
+    if (( NOW_TS - LAST_COMPACT >= 30 * 86400 )); then
+        echo -e "Compacting notmuch database (monthly maintenance)..."
+        if notmuch compact --quiet; then
+            mkdir -p "$(dirname "$COMPACT_STAMP")"
+            printf '%s\n' "$NOW_TS" > "$COMPACT_STAMP"
+        fi
     fi
 fi
 
@@ -74,7 +104,7 @@ END_TIME=$(date +%s.%N)
 ELAPSED=$(awk -v t1="$START_TIME" -v t2="$END_TIME" 'BEGIN{printf "%.2f", t2-t1}')
 echo -e "\nAll tasks finished. Total time: \e[36m$ELAPSED\e[0m seconds."
 
-if [[ $INTERACTIVE -eq 1 ]]; then
+if [[ $INTERACTIVE -eq 1 && $FAST -eq 0 ]]; then
     MAIL_SIZE_AFTER=$(du -sk "$MAIL_DIR" 2>/dev/null | awk '{print $1}')
     NM_SIZE_AFTER=$(du -sk "$NM_DB" 2>/dev/null | awk '{print $1}')
     MAIL_DIFF=$(( MAIL_SIZE_AFTER - MAIL_SIZE_BEFORE ))

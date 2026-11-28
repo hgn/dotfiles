@@ -1,5 +1,5 @@
 [Unit]
-Description=Synchronize, classify and clean up emails (offlineimap + notmuch)
+Description=Synchronize, classify and clean up emails (mbsync + notmuch)
 Wants=network-online.target
 After=network-online.target
 

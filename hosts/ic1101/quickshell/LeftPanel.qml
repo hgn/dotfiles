@@ -76,9 +76,9 @@ Panel {
                     readonly property bool isUrgent: info !== undefined && info.urgent
 
                     anchors.verticalCenter: parent.verticalCenter
-                    width: isActive ? 42 : 26
+                    width: 30
                     height: 26
-                    radius: 13
+                    radius: 7
                     color: isActive ? Qt.rgba(0.05, 0.04, 0.10, 0.88)
                          : isUrgent ? Qt.rgba(Theme.red.r, Theme.red.g, Theme.red.b, 0.25)
                          : wsMouse.containsMouse ? Qt.rgba(0.18, 0.16, 0.28, 0.92)
@@ -91,16 +91,17 @@ Panel {
                                 : occupied ? Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.28)
                                 : Qt.rgba(1, 1, 1, 0.06)
 
-                    Behavior on width { SpringAnimation { spring: 4.5; damping: 0.34; epsilon: 0.3 } }
                     Behavior on color { ColorAnimation { duration: 150 } }
                     Behavior on border.color { ColorAnimation { duration: 150 } }
 
-                    // Bright amethyst inner pill for the active workspace
+                    // Bright amethyst inner badge for the active workspace
                     Rectangle {
                         anchors.fill: parent
-                        anchors.margins: 2.5
-                        radius: height / 2
-                        visible: btn.isActive
+                        anchors.margins: 2
+                        radius: 5
+                        opacity: btn.isActive ? 1 : 0
+                        visible: opacity > 0
+                        Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
                         color: "#c4a7f7"
                         gradient: Gradient {
                             orientation: Gradient.Horizontal

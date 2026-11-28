@@ -43,9 +43,9 @@ DockedIsland {
         return base.charAt(0).toUpperCase() + base.slice(1)
     }
 
-    // Workspaces: all 6 rooms always visible.
-    // Active = bright amethyst pill with dark bold digit (like the reference);
-    // inactive = dark round circles with dimmed digit (slightly brighter when occupied).
+    // Workspaces: all 6 rooms always visible with fixed width (no jitter on switch).
+    // Active = bright amethyst rounded badge with dark bold digit;
+    // inactive = dark rounded badges with dimmed digit (slightly brighter when occupied).
     Item {
         id: ws
         readonly property var list: Hyprland.workspaces.values
@@ -59,12 +59,12 @@ DockedIsland {
         Row {
             id: wsRow
             anchors.centerIn: parent
-            spacing: 7
+            spacing: 6
 
             Repeater {
                 model: ws.count
 
-                // Outer ring wrapper gives the active amethyst pill its crisp dark halo
+                // Outer frame with subtle rounding and fixed width
                 Rectangle {
                     id: btn
                     required property int index
@@ -75,9 +75,9 @@ DockedIsland {
                     readonly property bool isUrgent: info !== undefined && info.urgent
 
                     anchors.verticalCenter: parent.verticalCenter
-                    width: isActive ? 48 : 30
+                    width: 34
                     height: 30
-                    radius: 15
+                    radius: 8
                     color: isActive ? Qt.rgba(0.05, 0.04, 0.10, 0.88)
                          : isUrgent ? Qt.rgba(Theme.red.r, Theme.red.g, Theme.red.b, 0.25)
                          : wsMouse.containsMouse ? Qt.rgba(0.18, 0.16, 0.28, 0.92)
@@ -90,16 +90,17 @@ DockedIsland {
                                 : occupied ? Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.28)
                                 : Qt.rgba(1, 1, 1, 0.06)
 
-                    Behavior on width { SpringAnimation { spring: 4.5; damping: 0.34; epsilon: 0.3 } }
                     Behavior on color { ColorAnimation { duration: 150 } }
                     Behavior on border.color { ColorAnimation { duration: 150 } }
 
-                    // Bright amethyst inner pill for the active workspace
+                    // Bright amethyst inner badge for the active workspace
                     Rectangle {
                         anchors.fill: parent
-                        anchors.margins: 3
-                        radius: height / 2
-                        visible: btn.isActive
+                        anchors.margins: 2.5
+                        radius: 6
+                        opacity: btn.isActive ? 1 : 0
+                        visible: opacity > 0
+                        Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
                         color: "#c4a7f7"
                         gradient: Gradient {
                             orientation: Gradient.Horizontal

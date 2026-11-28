@@ -148,7 +148,7 @@ Singleton {
         }
     }
     Timer {
-        interval: 60000; running: true; repeat: true; triggeredOnStart: true
+        interval: 120000; running: true; repeat: true; triggeredOnStart: true
         onTriggered: mailProc.running = true
     }
     function refreshMail() { mailProc.running = true }

@@ -7,10 +7,27 @@ if [[ "${1:-}" == "--fast" || "${1:-}" == "-f" ]]; then
 fi
 
 LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/email-sync.lock"
+WAIT_LOCK="${XDG_RUNTIME_DIR:-/tmp}/email-sync-fast.wait"
 exec 9>"$LOCK_FILE"
-if ! flock -n 9; then
-    echo "email-sync: already running (lock: $LOCK_FILE), skipping."
-    exit 0
+if [[ $FAST -eq 1 ]]; then
+    # Coalescing lock for push-triggered fast syncs (goimapnotify):
+    # At most one --fast invocation waits for a running sync so push events are
+    # never dropped while a full sync is active, and mail bursts coalesce into 1 run.
+    exec 8>"$WAIT_LOCK"
+    if ! flock -n 8; then
+        echo "email-sync: fast sync already queued, coalescing."
+        exit 0
+    fi
+    if ! flock -w 180 9; then
+        echo "email-sync: timed out waiting for lock ($LOCK_FILE)."
+        exit 0
+    fi
+    flock -u 8
+else
+    if ! flock -n 9; then
+        echo "email-sync: already running (lock: $LOCK_FILE), skipping."
+        exit 0
+    fi
 fi
 
 INTERACTIVE=0

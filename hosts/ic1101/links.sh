@@ -14,9 +14,10 @@ link hosts/ic1101/gtk-4.0/settings.ini  "$HOME/.config/gtk-4.0/settings.ini"
 link hosts/ic1101/gtk-4.0/gtk.css       "$HOME/.config/gtk-4.0/gtk.css"
 link hosts/ic1101/mimeapps.list         "$HOME/.config/mimeapps.list"
 
-# Background email-sync systemd user timer
-link hosts/ic1101/systemd/user/email-sync.service "$HOME/.config/systemd/user/email-sync.service"
-link hosts/ic1101/systemd/user/email-sync.timer   "$HOME/.config/systemd/user/email-sync.timer"
+# Background email-sync timer & IMAP IDLE push listener (goimapnotify)
+link hosts/ic1101/systemd/user/email-sync.service   "$HOME/.config/systemd/user/email-sync.service"
+link hosts/ic1101/systemd/user/email-sync.timer     "$HOME/.config/systemd/user/email-sync.timer"
+link hosts/ic1101/systemd/user/goimapnotify.service "$HOME/.config/systemd/user/goimapnotify.service"
 
 # Hardware / kernel module overrides (installed only with --system)
 system_file hosts/ic1101/etc/modprobe.d/module-blacklist.conf /etc/modprobe.d/module-blacklist.conf

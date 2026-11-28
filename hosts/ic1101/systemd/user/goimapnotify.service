@@ -1,0 +1,15 @@
+[Unit]
+Description=IMAP IDLE push listener for INBOX (goimapnotify)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+# goimapnotify automatically triggers an initial first-time sync on startup/reconnect
+ExecStart=%h/.local/bin/goimapnotify -wait 2 -conf %h/.config/goimapnotify/goimapnotify.yaml
+Restart=always
+RestartSec=15
+Nice=10
+
+[Install]
+WantedBy=default.target

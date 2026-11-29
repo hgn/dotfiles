@@ -11,6 +11,7 @@ ShellRoot {
         Bar {}
     }
     Notifications {}
+    SideRails {}
     Launcher {}
     PowerMenu {}
 }

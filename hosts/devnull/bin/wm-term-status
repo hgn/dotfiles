@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""Emit JSON status of windows left & right of the focused window on a Hyprland workspace.
+
+For terminal windows (kitty, Alacritty, foot, wezterm), inspects /proc child
+shells and /dev/pts/* mtime (updated by the Linux kernel on every output byte)
+to report:
+  - state: "running" (output <= 4s ago)
+         | "waiting" (idle > 4s, foreground process is NOT an interactive shell)
+         | "idle"    (idle > 4s, back at shell prompt)
+         | "app"     (non-terminal window)
+  - idleSec / idleText: how long the terminal screen has been still
+  - fgProc: active foreground command name
+  - cwdShort: short working directory
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+TERM_CLASSES = frozenset({"kitty", "alacritty", "foot", "wezterm", "org.wezfurlong.wezterm"})
+SHELL_COMMS = frozenset({"zsh", "bash", "fish", "sh", "dash", "nu"})
+ACTIVE_THRESHOLD_SEC = 4
+
+
+def fmt_duration(sec: int) -> str:
+    if sec < 0:
+        sec = 0
+    if sec < 60:
+        return f"{sec}s"
+    mins = sec // 60
+    if mins < 60:
+        return f"{mins}m"
+    hrs = mins // 60
+    rem_m = mins % 60
+    if hrs < 24:
+        return f"{hrs}h {rem_m}m" if rem_m else f"{hrs}h"
+    days = hrs // 24
+    return f"{days}d"
+
+
+def short_path(p: str) -> str:
+    if not p:
+        return ""
+    home = str(Path.home())
+    if p == home:
+        return "~"
+    if p.startswith(home + "/"):
+        rel = p[len(home) + 1 :]
+        parts = rel.split("/")
+        if len(parts) <= 2:
+            return "~/" + rel
+        return "…/" + "/".join(parts[-2:])
+    parts = [x for x in p.split("/") if x]
+    if len(parts) <= 2:
+        return p
+    return "…/" + "/".join(parts[-2:])
+
+
+def read_proc_stat(pid: int) -> tuple[int, int, str] | None:
+    """Return (ppid, tpgid, comm) for pid or None."""
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="ignore")
+        lpar = raw.find("(")
+        rpar = raw.rfind(")")
+        if lpar < 0 or rpar < 0:
+            return None
+        comm = raw[lpar + 1 : rpar]
+        rest = raw[rpar + 2 :].split()
+        # rest[0]=state, rest[1]=ppid, rest[2]=pgrp, rest[3]=session, rest[4]=tty_nr, rest[5]=tpgid
+        ppid = int(rest[1])
+        tpgid = int(rest[5])
+        return ppid, tpgid, comm
+    except Exception:
+        return None
+
+
+def read_cmdline(pid: int) -> str:
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+        return " ".join(p.decode("utf-8", errors="ignore") for p in raw.split(b"\0") if p)
+    except Exception:
+        return ""
+
+
+def collect_shells_by_parent(target_pids: set[int], now: float) -> dict[int, list[dict]]:
+    """Find child shell processes of each terminal PID with their PTY mtime and foreground proc."""
+    by_parent: dict[int, list[dict]] = {p: [] for p in target_pids}
+    if not target_pids:
+        return by_parent
+
+    for entry in os.scandir("/proc"):
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        st = read_proc_stat(pid)
+        if not st:
+            continue
+        ppid, tpgid, comm = st
+        if ppid not in target_pids:
+            continue
+        # Only real interactive PTY children (skip kitty __watch_conf__ kitten etc.)
+        try:
+            tty = os.path.realpath(f"/proc/{pid}/fd/0")
+        except OSError:
+            continue
+        if not tty.startswith("/dev/pts/"):
+            continue
+        try:
+            mtime = os.stat(tty).st_mtime
+        except OSError:
+            continue
+        try:
+            cwd = os.path.realpath(f"/proc/{pid}/cwd")
+        except OSError:
+            cwd = ""
+
+        fg_pid = tpgid if tpgid > 0 else pid
+        fg_st = read_proc_stat(fg_pid)
+        fg_comm = fg_st[2] if fg_st else comm
+        fg_cmd = read_cmdline(fg_pid)
+        idle_sec = max(0, int(now - mtime))
+
+        by_parent[ppid].append({
+            "shell_pid": pid,
+            "tty": tty,
+            "cwd": cwd,
+            "cwd_short": short_path(cwd),
+            "fg_comm": fg_comm,
+            "fg_cmd": fg_cmd,
+            "idle_sec": idle_sec,
+            "is_shell": fg_comm in SHELL_COMMS,
+        })
+    return by_parent
+
+
+def match_shells_to_windows(windows: list[dict], shells: list[dict]) -> dict[str, dict]:
+    """Match Hyprland windows sharing one single-instance terminal PID to child shells."""
+    if not windows or not shells:
+        return {}
+    if len(windows) == 1 and len(shells) == 1:
+        return {windows[0]["address"]: shells[0]}
+
+    # If single-instance daemon has an unused hidden placeholder shell (idle > 1h, zsh in $HOME)
+    # and we have more shells than visible windows, prefer active/non-placeholder shells.
+    home = str(Path.home())
+    scores: list[tuple[int, int, str, int]] = []
+    for wi, win in enumerate(windows):
+        title_l = (win.get("title") or "").lower()
+        for si, sh in enumerate(shells):
+            sc = 0
+            fg_l = sh["fg_comm"].lower()
+            cmd_l = sh["fg_cmd"].lower()
+            cwd = sh["cwd"]
+            cwd_base = Path(cwd).name.lower() if cwd else ""
+            cwd_tilde = cwd.replace(home, "~", 1).lower() if cwd else ""
+
+            if fg_l and not sh["is_shell"] and fg_l in title_l:
+                sc += 60
+            if "claude" in fg_l and ("✳" in title_l or "claude" in title_l or "⠂" in title_l or "⠐" in title_l):
+                sc += 55
+            if "neomutt" in fg_l and "mutt" in title_l:
+                sc += 60
+            if "agy" in fg_l and ("agy" in title_l or "antigravity" in title_l):
+                sc += 55
+            if cwd_tilde and cwd_tilde != "~" and cwd_tilde in title_l:
+                sc += 40
+            elif cwd_base and cwd_base != Path(home).name.lower() and cwd_base in title_l:
+                sc += 25
+            elif cwd == home and (title_l.strip() == "~" or title_l.endswith(" ~") or title_l.startswith("~")):
+                sc += 15
+
+            # Penalize old unused daemon placeholder shells when assigning
+            if sh["is_shell"] and cwd == home and sh["idle_sec"] > 3600:
+                sc -= 20
+            # Tie-breaker: prefer recently touched shells over stale placeholders
+            recency_bonus = max(0, 10 - (sh["idle_sec"] // 600))
+            scores.append((sc + recency_bonus, -sh["idle_sec"], win["address"], si))
+
+    scores.sort(reverse=True)
+    assigned: dict[str, dict] = {}
+    used_shells: set[int] = set()
+    for _sc, _rec, addr, si in scores:
+        if addr in assigned or si in used_shells:
+            continue
+        assigned[addr] = shells[si]
+        used_shells.add(si)
+    return assigned
+
+
+def classify_window(win: dict, shell: dict | None) -> dict:
+    cls = win.get("class") or ""
+    title = (win.get("title") or "").strip()
+    is_term = cls.lower() in TERM_CLASSES
+
+    item = {
+        "address": win.get("address", ""),
+        "class": cls,
+        "title": title,
+        "x": (win.get("at") or [0, 0])[0],
+        "isTerm": is_term,
+        "state": "app",
+        "fgProc": cls,
+        "cwdShort": "",
+        "idleSec": 0,
+        "idleText": "",
+        "label": title or cls,
+    }
+
+    if not is_term or shell is None:
+        return item
+
+    idle_sec = shell["idle_sec"]
+    fg = shell["fg_comm"]
+    cwd_short = shell["cwd_short"]
+
+    if idle_sec <= ACTIVE_THRESHOLD_SEC:
+        state = "running"
+    elif shell["is_shell"]:
+        state = "idle"
+    else:
+        state = "waiting"
+
+    # Choose a crisp display label: CWD when at shell prompt, otherwise title/proc
+    if shell["is_shell"]:
+        label = cwd_short or title or "zsh"
+    else:
+        label = title or fg
+
+    item.update({
+        "state": state,
+        "fgProc": fg,
+        "cwdShort": cwd_short,
+        "idleSec": idle_sec,
+        "idleText": "jetzt" if idle_sec <= ACTIVE_THRESHOLD_SEC else fmt_duration(idle_sec),
+        "label": label,
+    })
+    return item
+
+
+def main() -> int:
+    target_ws = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else None
+    try:
+        clients_raw = subprocess.check_output(["hyprctl", "clients", "-j"], text=True, timeout=2)
+        active_raw = subprocess.check_output(["hyprctl", "activewindow", "-j"], text=True, timeout=2)
+        clients = json.loads(clients_raw)
+        active = json.loads(active_raw) if active_raw.strip() else {}
+    except Exception:
+        print(json.dumps({"ws": target_ws or 0, "left": [], "right": [], "activeAddr": "", "total": 0}))
+        return 0
+
+    active_addr = active.get("address", "")
+    active_ws = (active.get("workspace") or {}).get("id")
+    ws_id = target_ws if target_ws is not None else active_ws
+
+    ws_wins = [
+        c for c in clients
+        if c.get("mapped") and not c.get("hidden") and not c.get("floating")
+        and (c.get("workspace") or {}).get("id") == ws_id
+    ]
+    ws_wins.sort(key=lambda c: ((c.get("at") or [0, 0])[0], (c.get("at") or [0, 0])[1]))
+
+    # Match shells for all terminal PIDs across the entire session (needed when
+    # a single-instance kitty -1 daemon owns windows across multiple workspaces)
+    term_pids = {
+        c["pid"] for c in ws_wins
+        if (c.get("class") or "").lower() in TERM_CLASSES and c.get("pid")
+    }
+    now = time.time()
+    shells_by_pid = collect_shells_by_parent(term_pids, now)
+
+    all_wins_by_pid: dict[int, list[dict]] = {}
+    for c in clients:
+        pid = c.get("pid")
+        if pid in term_pids and c.get("mapped") and not c.get("hidden"):
+            all_wins_by_pid.setdefault(pid, []).append(c)
+
+    shell_for_addr: dict[str, dict] = {}
+    for pid, wins in all_wins_by_pid.items():
+        shell_for_addr.update(match_shells_to_windows(wins, shells_by_pid.get(pid, [])))
+
+    active_idx = -1
+    for i, c in enumerate(ws_wins):
+        if c.get("address") == active_addr:
+            active_idx = i
+            break
+    if active_idx < 0 and ws_wins:
+        # Fallback: pick window closest to screen center
+        active_idx = min(range(len(ws_wins)), key=lambda i: abs((ws_wins[i].get("at") or [0])[0]))
+        active_addr = ws_wins[active_idx].get("address", "")
+
+    left = [classify_window(c, shell_for_addr.get(c.get("address", ""))) for c in ws_wins[:active_idx]] if active_idx > 0 else []
+    right = [classify_window(c, shell_for_addr.get(c.get("address", ""))) for c in ws_wins[active_idx + 1 :]] if active_idx >= 0 else []
+
+    print(json.dumps({
+        "ws": ws_id or 0,
+        "activeAddr": active_addr,
+        "total": len(ws_wins),
+        "left": left,
+        "right": right,
+    }))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

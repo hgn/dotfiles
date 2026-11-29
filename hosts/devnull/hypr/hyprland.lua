@@ -188,6 +188,7 @@ local NONE = "rgba(00000000)"
 local BASE = {
     general = { gaps_in = 5, gaps_out = 10, border_size = 2,
                 col = { active_border = "rgba(7aa2f7ff)", inactive_border = "rgba(41486866)" } },
+    scrolling = { column_width = 0.94 },
     decoration = {
         rounding = 10, active_opacity = 1.0, inactive_opacity = 0.78,
         dim_inactive = false,
@@ -214,6 +215,9 @@ local THEMES = {
                     col = { active_border = grad({ "rgba(9ece6aff)", "rgba(73dacaff)", "rgba(7aa2f7ff)",
                                                    "rgba(bb9af7ff)", "rgba(9ece6aff)" }, 0),
                             inactive_border = "rgba(1f3a3a88)" } },
+        -- Workspace 3 hosts the experimental left/right SideRails, so the center
+        -- column fills 100 % of the space cleanly between both rails.
+        scrolling = { column_width = 1.0 },
         decoration = { rounding = 12 },
     } },
     neon = { calm = true, cfg = {

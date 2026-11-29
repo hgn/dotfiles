@@ -44,10 +44,11 @@ Scope {
         return id ? (cacheDir + "/" + id + ".png") : ""
     }
 
-    function cacheUrlFor(addr) {
+    function cacheUrlFor(addr, hasDiskCache) {
         const id = normAddr(addr)
         if (!id) return ""
         const rev = cacheRevByAddr[id] || 0
+        if (rev === 0 && !hasDiskCache) return ""
         return "file://" + cacheDir + "/" + id + ".png?v=" + rev
     }
 
@@ -78,13 +79,14 @@ Scope {
         return null
     }
 
-    // Logarithmic decay from 1.0 (active now) down to 0.08 (idle >= 1h)
+    // Logarithmic decay from 1.0 (active within 10s) down to 0.08 (idle >= 1h)
     function activityFill(item) {
         if (!item || !item.isTerm) return 0.14
         if (item.state === "running") return 1.0
-        const s = Math.max(1, item.idleSec || 0)
-        const f = 1.0 - (Math.log(s) / Math.log(3600)) * 0.90
-        return Math.max(0.08, Math.min(0.92, f))
+        const s = Math.max(10, item.idleSec || 10)
+        // 10s -> 0.90, 1m -> ~0.65, 5m -> ~0.42, 30m -> ~0.18, 1h+ -> 0.08
+        const ratio = Math.log(s / 10.0) / Math.log(360.0)
+        return Math.max(0.08, Math.min(0.90, 0.90 - ratio * 0.82))
     }
 
     function displayName(item) {
@@ -313,7 +315,7 @@ Scope {
                     fillMode: Image.PreserveAspectCrop
                     cache: false
                     asynchronous: true
-                    source: rails.cacheUrlFor(card.addr)
+                    source: rails.cacheUrlFor(card.addr, card.item.hasCache === true)
                     visible: status === Image.Ready && (!card.isOnScreen || !shot.hasContent)
                 }
 

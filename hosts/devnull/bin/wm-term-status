@@ -24,7 +24,7 @@ from pathlib import Path
 
 TERM_CLASSES = frozenset({"kitty", "alacritty", "foot", "wezterm", "org.wezfurlong.wezterm"})
 SHELL_COMMS = frozenset({"zsh", "bash", "fish", "sh", "dash", "nu"})
-ACTIVE_THRESHOLD_SEC = 4
+ACTIVE_THRESHOLD_SEC = 10
 
 
 def fmt_duration(sec: int) -> str:
@@ -204,12 +204,15 @@ def classify_window(win: dict, shell: dict | None, mon_w: int) -> dict:
     x, w = int(at[0]), int(sz[0])
     on_screen = (x + w > 0) and (x < mon_w)
 
+    addr = win.get("address", "")
+    addr_key = str(addr).lower().removeprefix("0x")
     item = {
-        "address": win.get("address", ""),
+        "address": addr,
         "class": cls,
         "title": title,
         "x": x,
         "onScreen": on_screen,
+        "hasCache": bool(addr_key) and (CACHE_DIR / f"{addr_key}.png").is_file(),
         "isTerm": is_term,
         "state": "app",
         "fgProc": cls,

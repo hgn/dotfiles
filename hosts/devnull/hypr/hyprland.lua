@@ -161,14 +161,14 @@ hl.animation({ leaf = "specialWorkspaceOut", enabled = true, speed = 7, bezier =
 -----------------------------------
 ---- PER-WORKSPACE LAYOUTS --------
 -----------------------------------
--- workspaces 1..3: reserve permanent left/right side margins for Quickshell SideRails
--- and push off-screen scrolling neighbours past the monitor edge (horizontal gaps_in = 130)
--- so the transparent rails show pure wallpaper with zero neighbour windows peeking behind.
+-- workspaces 1..3: reserve permanent left/right space for transparent Quickshell SideRails.
+-- In Hyprland scrolling: active_x = gaps_out + gaps_in = 123 + 124 = 247 px (11 px beside 236 px rail),
+-- while neighbour edge = gaps_out - gaps_in = -1 px (completely off-screen -> zero bleed behind rails).
 for _, ws_id in ipairs({ "1", "2", "3" }) do
     hl.workspace_rule({
         workspace = ws_id,
-        gaps_in   = { top = 5, right = 130, bottom = 5, left = 130 },
-        gaps_out  = { top = 10, right = 246, bottom = 10, left = 246 },
+        gaps_in   = { top = 5, right = 124, bottom = 5, left = 124 },
+        gaps_out  = { top = 10, right = 123, bottom = 10, left = 123 },
     })
 end
 -- workspace 4: monocle, every window fills the screen and they are stacked;

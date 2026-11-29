@@ -153,7 +153,7 @@ hl.animation({ leaf = "fade",        enabled = true, speed = 4,   bezier = "flue
 hl.animation({ leaf = "layersIn",    enabled = true, speed = 4,   bezier = "overshot", style = "popin 90%" })
 hl.animation({ leaf = "layersOut",   enabled = true, speed = 2.5, bezier = "fluent",  style = "fade" })
 hl.curve("easeInOut", { type = "bezier", points = { {0.65, 0}, {0.35, 1} } })
-hl.animation({ leaf = "workspaces",  enabled = true, speed = 5.5, bezier = "easeInOut", style = "fade" })
+hl.animation({ leaf = "workspaces",  enabled = true, speed = 4.0, bezier = "easeInOut", style = "fade" })
 -- drop-down terminal: drops in from the top, slides fully back up when hidden
 hl.animation({ leaf = "specialWorkspaceIn",  enabled = true, speed = 5, bezier = "overshot",  style = "slidefadevert -40%" })
 hl.animation({ leaf = "specialWorkspaceOut", enabled = true, speed = 7, bezier = "easeInOut", style = "slidefadevert -100%" })

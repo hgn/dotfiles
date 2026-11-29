@@ -453,17 +453,32 @@ def open_in_neomutt(notmuch_query: str) -> int:
     return rc
 
 
+def write_mutt_action(notmuch_query: str) -> int:
+    out_path = os.environ.get("EMAIL_SEARCH_MUTT_OUT")
+    if not out_path:
+        return open_in_neomutt(notmuch_query)
+    # Use <change-vfolder> with percent-encoded notmuch URL so quotes, spaces,
+    # angle brackets, or backslashes in user queries can never break Mutt push.
+    encoded = urllib.parse.quote(notmuch_query, safe="")
+    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+    Path(out_path).write_text(
+        f'push "<change-vfolder>notmuch://?query={encoded}<enter>"\n',
+        encoding="utf-8",
+    )
+    return 0
+
+
 def cmd_open_thread(thread_id: str) -> int:
     tid = thread_id.strip()
     if not tid:
         return 0
-    return open_in_neomutt(f"thread:{tid}")
+    return write_mutt_action(f"thread:{tid}")
 
 
 def cmd_open_query(user_query: str) -> int:
     scope = get_scope()
     full_query = build_query(scope, user_query)
-    return open_in_neomutt(full_query)
+    return write_mutt_action(full_query)
 
 
 def cmd_copy_id(thread_id: str) -> int:
@@ -499,17 +514,26 @@ def build_header(active_scope: str) -> str:
         else:
             parts.append(f"{C_DIM}{shortcut} {label}{C_RESET}")
     scopes_bar = "  ".join(parts) + f"  {C_DIM}(Tab: wechseln){C_RESET}"
-    actions = f"{C_DIM}Enter: Mutt · C-X: alle Treffer · C-O: Mutt+zurück · C-Y: ID · C-/: Preview{C_RESET}"
+    if os.environ.get("EMAIL_SEARCH_MUTT_OUT"):
+        actions = f"{C_DIM}Enter: Thread öffnen · C-X: alle Treffer · C-Y: ID · C-/: Preview · Esc: zurück{C_RESET}"
+    else:
+        actions = f"{C_DIM}Enter: Mutt · C-X: alle Treffer · C-O: Mutt+zurück · C-Y: ID · C-/: Preview{C_RESET}"
     return f"{scopes_bar}\n{actions}"
 
 
-def run_interactive(initial_scope: str, initial_query: str, limit: int) -> int:
+def run_interactive(initial_scope: str, initial_query: str, limit: int, mutt_out: str | None = None) -> int:
     if not shutil.which("fzf"):
         sys.stderr.write("email-search: fzf ist nicht installiert.\n")
         return 1
     if not shutil.which("notmuch"):
         sys.stderr.write("email-search: notmuch ist nicht installiert.\n")
         return 1
+
+    if mutt_out:
+        out_p = Path(mutt_out).expanduser()
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text("# cancelled\n", encoding="utf-8")
+        mutt_out = str(out_p)
 
     self_bin = shlex.quote(os.path.abspath(__file__))
     tmp = tempfile.NamedTemporaryFile(prefix="email-search-scope-", mode="w", delete=False)
@@ -520,6 +544,9 @@ def run_interactive(initial_scope: str, initial_query: str, limit: int) -> int:
         env = os.environ.copy()
         env["EMAIL_SEARCH_SCOPE_FILE"] = tmp.name
         env["FZF_DEFAULT_OPTS"] = ""
+        if mutt_out:
+            env["EMAIL_SEARCH_MUTT_OUT"] = mutt_out
+            os.environ["EMAIL_SEARCH_MUTT_OUT"] = mutt_out
 
         reload_cmd = f"{self_bin} --_search {limit} {{q}}"
         preview_cmd = f"{self_bin} --_preview {{1}} {{q}}"
@@ -565,7 +592,6 @@ def run_interactive(initial_scope: str, initial_query: str, limit: int) -> int:
             "--bind", f"change:reload:sleep 0.08; {reload_cmd}",
             "--bind", f"enter:become({open_thread_cmd})",
             "--bind", f"ctrl-x:become({open_query_cmd})",
-            "--bind", f"ctrl-o:execute({open_thread_cmd})+reload({reload_cmd})",
             "--bind", f"ctrl-y:execute-silent({copy_id_cmd})",
             "--bind", "ctrl-d:preview-half-page-down",
             "--bind", "ctrl-u:preview-half-page-up",
@@ -576,6 +602,8 @@ def run_interactive(initial_scope: str, initial_query: str, limit: int) -> int:
             "--bind", scope_bind("f3", "all"),
             "--bind", scope_bind("f4", "attachments"),
         ]
+        if not mutt_out:
+            fzf_cmd.extend(["--bind", f"ctrl-o:execute({open_thread_cmd})+reload({reload_cmd})"])
 
         res = subprocess.run(fzf_cmd, env=env)
         # fzf returns 130 on Esc/Ctrl-C -> normal user abort
@@ -629,6 +657,7 @@ def main() -> int:
     parser.add_argument("-e", "--extended", action="store_true", help="Starte im Scope '+Sent/Arch'")
     parser.add_argument("-f", "--attachments", action="store_true", help="Starte im Scope 'Anhänge'")
     parser.add_argument("-l", "--limit", type=int, default=DEFAULT_LIMIT, help=f"Max. Treffer (Default: {DEFAULT_LIMIT})")
+    parser.add_argument("--mutt-out", metavar="FILE", help="Schreibe NeoMutt-change-vfolder-Befehl statt neues NeoMutt zu starten")
     parser.add_argument("query", nargs="*", help="Optionale Start-Suchanfrage")
     args = parser.parse_args()
 
@@ -640,7 +669,7 @@ def main() -> int:
     elif args.attachments:
         initial_scope = "attachments"
 
-    return run_interactive(initial_scope, " ".join(args.query), args.limit)
+    return run_interactive(initial_scope, " ".join(args.query), args.limit, mutt_out=args.mutt_out)
 
 
 if __name__ == "__main__":

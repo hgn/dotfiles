@@ -176,8 +176,8 @@ hl.workspace_rule({ workspace = "4", layout = "monocle" })
 -- setting leaks from one room into the next.
 --   1 Fokus     distraction free: opaque, near-black terminal, unfocused windows
 --               dimmed, thin static frame, no wobble, no spring, no glow
---   2 Aurora    northern lights: green-teal-violet frame and glow
---   3 Neon      synthwave: hot pink to cyan, big glow, bouncy
+--   2 Neon      synthwave border, calm like Fokus (no wobble, no spring, no glow)
+--   3 Aurora    northern lights: green-teal-violet frame and glow
 --   4 Glut      monocle, completely still: orange-red frame, no animations,
 --               no wobble, no fade, no glow or shadow
 --   5 Frost     ice glass: hairline frame, heavy blur, motion blur while moving
@@ -223,13 +223,15 @@ local THEMES = {
                        glow = { enabled = true, range = 18,
                                 color = grad({ "rgba(73daca55)", "rgba(bb9af755)", "rgba(9ece6a55)" }, 0) } },
     } },
-    neon = { cfg = {
-        general = { border_size = 3,
+    neon = { calm = true, cfg = {
+        general = { border_size = 2,
                     col = { active_border = grad({ "rgba(ff7edbff)", "rgba(bb9af7ff)", "rgba(36f9f6ff)" }, 45),
                             inactive_border = "rgba(41486866)" } },
-        decoration = { rounding = 14, inactive_opacity = 0.85,
-                       shadow = { range = 30, color = "rgba(ff7edb33)", color_inactive = "rgba(0b0b1266)" },
-                       glow = { enabled = true, range = 22, color = "rgba(ff7edb66)" } },
+        decoration = { rounding = 10, active_opacity = 1.0, inactive_opacity = 1.0,
+                       dim_inactive = true, dim_strength = 0.3,
+                       shadow = { range = 16, color = "rgba(000000cc)", color_inactive = "rgba(00000066)" },
+                       glow = { enabled = false },
+                       wobble = { enabled = false } },
     } },
     glut = { still = true, cfg = {
         -- workspace 4 (monocle): no effects at all, windows just appear and

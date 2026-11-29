@@ -205,12 +205,12 @@ Scope {
         readonly property var wlHandle: (isOnScreen && hyprTl) ? hyprTl.wayland : null
         property bool rearming: false
 
-        // Depth staging: immediate neighbour (#1) at full clarity, further cards step back gently
-        opacity: mouse.containsMouse ? 1.0
-               : isNext ? 1.0
-               : stepIndex === 2 ? 0.80
-               : stepIndex === 3 ? 0.68
-               : 0.58
+        // Depth staging applied to thumbnail only so app name & step badge stay crisp white
+        readonly property real thumbOpacity: mouse.containsMouse ? 1.0
+                                           : isNext ? 1.0
+                                           : stepIndex === 2 ? 0.82
+                                           : stepIndex === 3 ? 0.70
+                                           : 0.60
 
         color: mouse.containsMouse
             ? Qt.rgba(0.155, 0.135, 0.260, 1.0)
@@ -226,7 +226,6 @@ Scope {
                 ? Qt.rgba(Theme.green.r, Theme.green.g, Theme.green.b, 0.36)
                 : Qt.rgba(1, 1, 1, 0.07)
 
-        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
         Behavior on color { ColorAnimation { duration: 150 } }
         Behavior on border.color { ColorAnimation { duration: 180 } }
 
@@ -333,7 +332,9 @@ Scope {
                     cache: false
                     asynchronous: true
                     source: rails.cacheUrlFor(card.addr, card.item.hasCache === true)
+                    opacity: card.thumbOpacity
                     visible: status === Image.Ready && (!card.isOnScreen || !shot.hasContent)
+                    Behavior on opacity { NumberAnimation { duration: 180 } }
                 }
 
                 ScreencopyView {
@@ -342,7 +343,9 @@ Scope {
                     captureSource: (card.isOnScreen && !card.rearming) ? card.wlHandle : null
                     live: card.isOnScreen && !hasContent
                     paintCursor: false
+                    opacity: card.thumbOpacity
                     visible: card.isOnScreen && hasContent
+                    Behavior on opacity { NumberAnimation { duration: 180 } }
                     onHasContentChanged: {
                         if (hasContent) saveDelay.restart()
                     }
@@ -395,7 +398,7 @@ Scope {
                     text: rails.displayName(card.item)
                     size: 21
                     font.weight: Font.DemiBold
-                    color: Theme.fgBright
+                    color: "#ffffff"
                     elide: Text.ElideRight
                 }
 

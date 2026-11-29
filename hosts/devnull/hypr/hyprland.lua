@@ -68,13 +68,13 @@ hl.config({
             inactive_border = "rgba(41486866)",
         },
         resize_on_border = true,
-        -- scrolling columns, 80 % of the 4K screen wide; the next one peeks in
+        -- scrolling columns, 94 % of the 4K screen wide; a slim strip of the next one peeks in
         layout = "scrolling",
     },
 
     scrolling = {
-        column_width = 0.8,
-        explicit_column_widths = "0.5, 0.8, 1.0",
+        column_width = 0.94,
+        explicit_column_widths = "0.5, 0.94, 1.0",
     },
 
     master = {
@@ -418,7 +418,7 @@ hl.bind("SUPER + F", hl.dsp.window.fullscreen())
 hl.bind("SUPER + M", hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" }))
 hl.bind("SUPER + V", hl.dsp.window.float({ action = "toggle" }))
 hl.bind("SUPER + P", hl.dsp.window.pin())
-hl.bind("SUPER + R", hl.dsp.layout("colresize +conf"))   -- 80 % -> full -> 1/2
+hl.bind("SUPER + R", hl.dsp.layout("colresize +conf"))   -- 94 % -> full -> 1/2
 
 for _, d in ipairs({ "left", "right", "up", "down" }) do
     -- ALT+arrows like on the laptop (note: takes Alt+Left/Right "back/forward" from browsers)

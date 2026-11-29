@@ -161,6 +161,10 @@ hl.animation({ leaf = "specialWorkspaceOut", enabled = true, speed = 7, bezier =
 -----------------------------------
 ---- PER-WORKSPACE LAYOUTS --------
 -----------------------------------
+-- workspace 3: reserve permanent left/right side margins for Quickshell SideRails
+-- (instead of toggling layer exclusiveZone, which would SIGWINCH/redraw every
+-- terminal on WS 3 and reset its idle timer on every workspace switch).
+hl.workspace_rule({ workspace = "3", gaps_out = { top = 10, right = 246, bottom = 10, left = 246 } })
 -- workspace 4: monocle, every window fills the screen and they are stacked;
 -- ALT+Tab / ALT+SHIFT+Tab flips through them. All others stay "scrolling".
 hl.workspace_rule({ workspace = "4", layout = "monocle" })

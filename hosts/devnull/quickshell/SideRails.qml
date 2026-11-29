@@ -400,7 +400,10 @@ Scope {
         }
         margins.top: Theme.barHeight
         implicitWidth: rails.railWidth
-        exclusiveZone: rails.onTargetWs ? rails.railWidth : 0
+        // Permanent side margins are reserved per-workspace via Hyprland's
+        // workspace_rule (gaps_out on WS 3), so toggling visible never changes
+        // exclusiveZone or triggers SIGWINCH redraws on workspace switches.
+        exclusiveZone: 0
         color: "#0d0d16"
         WlrLayershell.namespace: "qs-siderails"
         WlrLayershell.layer: WlrLayer.Top

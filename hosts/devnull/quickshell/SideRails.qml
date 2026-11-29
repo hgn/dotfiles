@@ -6,19 +6,22 @@ import Quickshell.Hyprland
 
 // Minimalist left & right neighbour window rails for Workspace 3 (Aurora).
 // Each card shows only:
-//   1. Clean static window thumbnail (ScreencopyView, live: false -> ~0 % iGPU)
-//   2. App / foreground process name (+ tiny idle age on the right)
-//   3. Visual activity bar underneath:
-//        - Full bright green while output is actively changing
-//        - Smoothly shrinks over time as the screen stays still:
-//            * warm gold  = non-shell process waiting / standing still
-//            * cool cyan  = shell prompt idle / finished
-//            * dim purple = non-terminal app
+//   1. Visual activity bar on top (full green while live, decays over time)
+//   2. Window thumbnail:
+//        - On-screen neighbours (intersecting monitor) capture via ScreencopyView
+//          (live only until first frame arrives -> ~0 % iGPU) and cache a PNG
+//          to /tmp/qs-siderails/<addr>.png via grabToImage().
+//        - Outer off-screen scrolling columns (culled by Hyprland) cleanly show
+//          their cached PNG snapshot so NO card stays dark!
+//        - The active center window is also snapshotted into the cache while
+//          focused so its thumbnail is ready the instant you scroll away.
+//   3. App / process name (+ subtle idle duration on the right)
 Scope {
     id: rails
 
     readonly property int targetWorkspace: 3
     readonly property int railWidth: 236
+    readonly property string cacheDir: "/tmp/qs-siderails"
     readonly property int activeWs: Hyprland.focusedMonitor && Hyprland.focusedMonitor.activeWorkspace
                                     ? Hyprland.focusedMonitor.activeWorkspace.id : 1
     readonly property bool onTargetWs: activeWs === targetWorkspace
@@ -26,11 +29,34 @@ Scope {
     property var leftAddrs: []
     property var rightAddrs: []
     property var metaByAddr: ({})
+    property string activeAddr: ""
     property int toplevelRev: 0
+    // Per-address cache-busting revision incremented whenever a PNG is saved
+    property var cacheRevByAddr: ({})
 
     function normAddr(a) {
         if (!a) return ""
         return String(a).toLowerCase().replace(/^0x/, "")
+    }
+
+    function cachePathFor(addr) {
+        const id = normAddr(addr)
+        return id ? (cacheDir + "/" + id + ".png") : ""
+    }
+
+    function cacheUrlFor(addr) {
+        const id = normAddr(addr)
+        if (!id) return ""
+        const rev = cacheRevByAddr[id] || 0
+        return "file://" + cacheDir + "/" + id + ".png?v=" + rev
+    }
+
+    function markCached(addr) {
+        const id = normAddr(addr)
+        if (!id) return
+        const next = Object.assign({}, cacheRevByAddr)
+        next[id] = (next[id] || 0) + 1
+        cacheRevByAddr = next
     }
 
     function sameList(a, b) {
@@ -41,8 +67,6 @@ Scope {
         return true
     }
 
-    // Return the HyprlandToplevel object (not .wayland directly) so each card
-    // binds reactively to `hyprTl.wayland` as soon as Wayland mapping arrives.
     function hyprFor(addr, _rev) {
         const want = normAddr(addr)
         if (!want) return null
@@ -59,7 +83,6 @@ Scope {
         if (!item || !item.isTerm) return 0.14
         if (item.state === "running") return 1.0
         const s = Math.max(1, item.idleSec || 0)
-        // log10(5s)~0.7 -> ~0.88, 60s -> ~0.58, 5m -> ~0.39, 30m -> ~0.18, 1h+ -> 0.08
         const f = 1.0 - (Math.log(s) / Math.log(3600)) * 0.90
         return Math.max(0.08, Math.min(0.92, f))
     }
@@ -136,6 +159,7 @@ Scope {
                     }
 
                     rails.metaByAddr = nextMeta
+                    rails.activeAddr = j.activeAddr || ""
                     if (!rails.sameList(rails.leftAddrs, nextLeft)) rails.leftAddrs = nextLeft
                     if (!rails.sameList(rails.rightAddrs, nextRight)) rails.rightAddrs = nextRight
                 } catch (e) {}
@@ -155,7 +179,7 @@ Scope {
         id: card
         required property string addr
         readonly property var item: rails.metaByAddr[addr] || ({
-            address: addr, class: "", title: "", isTerm: false,
+            address: addr, class: "", title: "", isTerm: false, onScreen: false,
             state: "app", fgProc: "", idleSec: 0, idleText: ""
         })
 
@@ -164,13 +188,14 @@ Scope {
         radius: 10
 
         readonly property string st: item.state || "app"
+        readonly property bool isOnScreen: item.onScreen === true
         readonly property color barColor: st === "running" ? Theme.green
                                         : st === "waiting" ? Theme.yellow
                                         : st === "idle"    ? Theme.cyan
                                         : Theme.dim
         readonly property real fillRatio: rails.activityFill(item)
         readonly property var hyprTl: rails.hyprFor(addr, rails.toplevelRev)
-        readonly property var wlHandle: hyprTl ? hyprTl.wayland : null
+        readonly property var wlHandle: (isOnScreen && hyprTl) ? hyprTl.wayland : null
         property bool rearming: false
 
         color: mouse.containsMouse
@@ -186,12 +211,23 @@ Scope {
         Behavior on color { ColorAnimation { duration: 130 } }
         Behavior on border.color { ColorAnimation { duration: 180 } }
 
+        function saveSnapshot() {
+            if (!shot.hasContent || !card.addr) return
+            const path = rails.cachePathFor(card.addr)
+            if (!path) return
+            shot.grabToImage(function(res) {
+                if (res && res.saveToFile(path)) {
+                    rails.markCached(card.addr)
+                }
+            }, Qt.size(220, 126))
+        }
+
         function requestSnap() {
-            if (!card.wlHandle || card.rearming) return
+            if (!card.isOnScreen || !card.wlHandle || card.rearming) return
             if (shot.hasContent) {
                 shot.captureFrame()
+                saveDelay.restart()
             } else {
-                // Re-arm captureSource if an earlier screencopy attempt failed
                 card.rearming = true
                 rearmDone.restart()
             }
@@ -201,6 +237,11 @@ Scope {
             id: rearmDone
             interval: 80
             onTriggered: card.rearming = false
+        }
+        Timer {
+            id: saveDelay
+            interval: 220
+            onTriggered: card.saveSnapshot()
         }
 
         property string prevState: ""
@@ -217,10 +258,9 @@ Scope {
             interval: 200
             onTriggered: card.requestSnap()
         }
-        // Retry quickly while no frame has arrived yet; once captured, refresh gently
         Timer {
-            interval: !shot.hasContent ? 2000 : (card.st === "running" ? 4000 : 20000)
-            running: rails.onTargetWs && (card.wlHandle !== null || !shot.hasContent)
+            interval: !shot.hasContent ? 2000 : (card.st === "running" ? 4000 : 15000)
+            running: rails.onTargetWs && card.isOnScreen
             repeat: true
             onTriggered: {
                 if (!card.wlHandle) {
@@ -237,7 +277,7 @@ Scope {
             anchors.margins: 8
             spacing: 7
 
-            // 1. Visual activity bar on top (full bright green when live, decays as it stays still)
+            // 1. Visual activity bar on top
             Rectangle {
                 width: parent.width
                 height: 5
@@ -256,7 +296,8 @@ Scope {
                 }
             }
 
-            // 2. Clean mini-window thumbnail (live only until first frame arrives -> ~0 % GPU)
+            // 2. Window thumbnail: live on-demand ScreencopyView when on-screen,
+            //    seamless cached PNG fallback when scrolled far off-screen.
             Rectangle {
                 width: parent.width
                 height: 114
@@ -266,17 +307,31 @@ Scope {
                 border.width: 1
                 border.color: Qt.rgba(1, 1, 1, 0.06)
 
+                Image {
+                    id: cachedImg
+                    anchors.fill: parent
+                    fillMode: Image.PreserveAspectCrop
+                    cache: false
+                    asynchronous: true
+                    source: rails.cacheUrlFor(card.addr)
+                    visible: status === Image.Ready && (!card.isOnScreen || !shot.hasContent)
+                }
+
                 ScreencopyView {
                     id: shot
                     anchors.fill: parent
-                    captureSource: card.rearming ? null : card.wlHandle
-                    live: !hasContent
+                    captureSource: (card.isOnScreen && !card.rearming) ? card.wlHandle : null
+                    live: card.isOnScreen && !hasContent
                     paintCursor: false
+                    visible: card.isOnScreen && hasContent
+                    onHasContentChanged: {
+                        if (hasContent) saveDelay.restart()
+                    }
                 }
 
                 Icon {
                     anchors.centerIn: parent
-                    visible: !shot.hasContent
+                    visible: !shot.visible && !cachedImg.visible
                     code: card.item.isTerm ? 0xF018D : 0xF05AF
                     size: 24
                     color: Theme.dim
@@ -357,6 +412,70 @@ Scope {
             anchors.left: !railWin.isLeft ? parent.left : undefined
             width: 1
             color: Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.20)
+        }
+
+        // Hidden tiny grabber in the left rail that periodically snapshots the
+        // currently active center window into /tmp/qs-siderails/<addr>.png so
+        // its thumbnail is already cached when it later scrolls 2+ columns away.
+        Item {
+            visible: railWin.isLeft && rails.onTargetWs && rails.activeAddr !== ""
+            width: 220
+            height: 126
+            opacity: 0.001
+            z: -10
+
+            readonly property var activeTl: rails.hyprFor(rails.activeAddr, rails.toplevelRev)
+            readonly property var activeWl: activeTl ? activeTl.wayland : null
+
+            ScreencopyView {
+                id: activeShot
+                anchors.fill: parent
+                captureSource: parent.activeWl
+                live: parent.visible && parent.activeWl !== null && !hasContent
+                paintCursor: false
+                onHasContentChanged: {
+                    if (hasContent) activeSaveDelay.restart()
+                }
+            }
+
+            Connections {
+                target: rails
+                function onActiveAddrChanged() {
+                    if (rails.onTargetWs && rails.activeAddr !== "") {
+                        activeSnapTimer.restart()
+                    }
+                }
+            }
+
+            Timer {
+                id: activeSaveDelay
+                interval: 180
+                onTriggered: {
+                    if (!activeShot.hasContent || !rails.activeAddr) return
+                    const targetAddr = rails.activeAddr
+                    const path = rails.cachePathFor(targetAddr)
+                    if (!path) return
+                    activeShot.grabToImage(function(res) {
+                        if (res && res.saveToFile(path)) {
+                            rails.markCached(targetAddr)
+                        }
+                    }, Qt.size(220, 126))
+                }
+            }
+
+            Timer {
+                id: activeSnapTimer
+                interval: 3500
+                running: railWin.isLeft && rails.onTargetWs && rails.activeAddr !== ""
+                repeat: true
+                triggeredOnStart: true
+                onTriggered: {
+                    if (activeShot.hasContent) {
+                        activeShot.captureFrame()
+                        activeSaveDelay.restart()
+                    }
+                }
+            }
         }
 
         Flickable {

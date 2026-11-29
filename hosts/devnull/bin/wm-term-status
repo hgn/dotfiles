@@ -192,16 +192,24 @@ def match_shells_to_windows(windows: list[dict], shells: list[dict]) -> dict[str
     return assigned
 
 
-def classify_window(win: dict, shell: dict | None) -> dict:
+CACHE_DIR = Path("/tmp/qs-siderails")
+
+
+def classify_window(win: dict, shell: dict | None, mon_w: int) -> dict:
     cls = win.get("class") or ""
     title = (win.get("title") or "").strip()
     is_term = cls.lower() in TERM_CLASSES
+    at = win.get("at") or [0, 0]
+    sz = win.get("size") or [0, 0]
+    x, w = int(at[0]), int(sz[0])
+    on_screen = (x + w > 0) and (x < mon_w)
 
     item = {
         "address": win.get("address", ""),
         "class": cls,
         "title": title,
-        "x": (win.get("at") or [0, 0])[0],
+        "x": x,
+        "onScreen": on_screen,
         "isTerm": is_term,
         "state": "app",
         "fgProc": cls,
@@ -247,11 +255,29 @@ def main() -> int:
     try:
         clients_raw = subprocess.check_output(["hyprctl", "clients", "-j"], text=True, timeout=2)
         active_raw = subprocess.check_output(["hyprctl", "activewindow", "-j"], text=True, timeout=2)
+        mons_raw = subprocess.check_output(["hyprctl", "monitors", "-j"], text=True, timeout=2)
         clients = json.loads(clients_raw)
         active = json.loads(active_raw) if active_raw.strip() else {}
+        mons = json.loads(mons_raw) if mons_raw.strip() else []
     except Exception:
         print(json.dumps({"ws": target_ws or 0, "left": [], "right": [], "activeAddr": "", "total": 0}))
         return 0
+
+    mon_w = 3840
+    for m in mons:
+        if m.get("focused"):
+            mon_w = int(m.get("width") or 3840)
+            break
+
+    # Ensure thumbnail cache dir exists and prune PNGs of closed windows
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    live_addrs = {str(c.get("address", "")).lower().removeprefix("0x") for c in clients}
+    try:
+        for png in CACHE_DIR.glob("*.png"):
+            if png.stem not in live_addrs:
+                png.unlink(missing_ok=True)
+    except OSError:
+        pass
 
     active_addr = active.get("address", "")
     active_ws = (active.get("workspace") or {}).get("id")
@@ -293,8 +319,8 @@ def main() -> int:
         active_idx = min(range(len(ws_wins)), key=lambda i: abs((ws_wins[i].get("at") or [0])[0]))
         active_addr = ws_wins[active_idx].get("address", "")
 
-    left = [classify_window(c, shell_for_addr.get(c.get("address", ""))) for c in ws_wins[:active_idx]] if active_idx > 0 else []
-    right = [classify_window(c, shell_for_addr.get(c.get("address", ""))) for c in ws_wins[active_idx + 1 :]] if active_idx >= 0 else []
+    left = [classify_window(c, shell_for_addr.get(c.get("address", "")), mon_w) for c in ws_wins[:active_idx]] if active_idx > 0 else []
+    right = [classify_window(c, shell_for_addr.get(c.get("address", "")), mon_w) for c in ws_wins[active_idx + 1 :]] if active_idx >= 0 else []
 
     print(json.dumps({
         "ws": ws_id or 0,

@@ -237,7 +237,26 @@ Scope {
             anchors.margins: 8
             spacing: 7
 
-            // 1. Clean mini-window thumbnail (live only until first frame arrives -> ~0 % GPU)
+            // 1. Visual activity bar on top (full bright green when live, decays as it stays still)
+            Rectangle {
+                width: parent.width
+                height: 5
+                radius: 2.5
+                color: Qt.rgba(1, 1, 1, 0.08)
+
+                Rectangle {
+                    height: parent.height
+                    radius: parent.radius
+                    width: Math.max(8, parent.width * card.fillRatio)
+                    color: card.barColor
+                    opacity: card.st === "running" ? 1.0 : (card.st === "waiting" ? 0.88 : 0.65)
+
+                    Behavior on width { NumberAnimation { duration: 400; easing.type: Easing.OutCubic } }
+                    Behavior on color { ColorAnimation { duration: 300 } }
+                }
+            }
+
+            // 2. Clean mini-window thumbnail (live only until first frame arrives -> ~0 % GPU)
             Rectangle {
                 width: parent.width
                 height: 114
@@ -264,7 +283,7 @@ Scope {
                 }
             }
 
-            // 2. App / process name (+ subtle idle duration on the right)
+            // 3. App / process name (+ subtle idle duration on the right)
             Item {
                 width: parent.width
                 height: 16
@@ -289,25 +308,6 @@ Scope {
                     text: card.st === "running" ? "●" : card.item.idleText
                     size: 11
                     color: card.barColor
-                }
-            }
-
-            // 3. Visual activity bar (full bright green when live, decays as it stays still)
-            Rectangle {
-                width: parent.width
-                height: 5
-                radius: 2.5
-                color: Qt.rgba(1, 1, 1, 0.08)
-
-                Rectangle {
-                    height: parent.height
-                    radius: parent.radius
-                    width: Math.max(8, parent.width * card.fillRatio)
-                    color: card.barColor
-                    opacity: card.st === "running" ? 1.0 : (card.st === "waiting" ? 0.88 : 0.65)
-
-                    Behavior on width { NumberAnimation { duration: 400; easing.type: Easing.OutCubic } }
-                    Behavior on color { ColorAnimation { duration: 300 } }
                 }
             }
         }

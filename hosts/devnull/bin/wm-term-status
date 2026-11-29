@@ -159,6 +159,14 @@ def match_shells_to_windows(windows: list[dict], shells: list[dict]) -> dict[str
             cwd_base = Path(cwd).name.lower() if cwd else ""
             cwd_tilde = cwd.replace(home, "~", 1).lower() if cwd else ""
 
+            # Bare path titles (e.g. "~", "~/src/foo", "/tmp") come from kitty's
+            # idle shell prompt — strongly prefer an actual interactive shell.
+            is_path_title = (
+                title_l == "~"
+                or title_l.startswith("~/")
+                or title_l.startswith("/")
+            )
+
             if fg_l and not sh["is_shell"] and fg_l in title_l:
                 sc += 60
             if "claude" in fg_l and ("✳" in title_l or "claude" in title_l or "⠂" in title_l or "⠐" in title_l):
@@ -167,18 +175,27 @@ def match_shells_to_windows(windows: list[dict], shells: list[dict]) -> dict[str
                 sc += 60
             if "agy" in fg_l and ("agy" in title_l or "antigravity" in title_l):
                 sc += 55
+            if fg_l in ("nvim", "vim") and (
+                "[no name]" in title_l or "nvim" in title_l or " - vim" in title_l
+                or (" - " in title_l and "%" in title_l)
+            ):
+                sc += 60
+
+            if is_path_title:
+                sc += 45 if sh["is_shell"] else -35
+
             if cwd_tilde and cwd_tilde != "~" and cwd_tilde in title_l:
                 sc += 40
             elif cwd_base and cwd_base != Path(home).name.lower() and cwd_base in title_l:
                 sc += 25
             elif cwd == home and (title_l.strip() == "~" or title_l.endswith(" ~") or title_l.startswith("~")):
-                sc += 15
+                sc += 15 if sh["is_shell"] else 0
 
             # Penalize old unused daemon placeholder shells when assigning
             if sh["is_shell"] and cwd == home and sh["idle_sec"] > 3600:
-                sc -= 20
-            # Tie-breaker: prefer recently touched shells over stale placeholders
-            recency_bonus = max(0, 10 - (sh["idle_sec"] // 600))
+                sc -= 25
+            # Mild tie-breaker: prefer recently touched shells over stale placeholders
+            recency_bonus = max(0, 6 - (sh["idle_sec"] // 600))
             scores.append((sc + recency_bonus, -sh["idle_sec"], win["address"], si))
 
     scores.sort(reverse=True)
@@ -229,10 +246,10 @@ def classify_window(win: dict, shell: dict | None, mon_w: int) -> dict:
     fg = shell["fg_comm"]
     cwd_short = shell["cwd_short"]
 
-    if idle_sec <= ACTIVE_THRESHOLD_SEC:
-        state = "running"
-    elif shell["is_shell"]:
+    if shell["is_shell"]:
         state = "idle"
+    elif idle_sec <= ACTIVE_THRESHOLD_SEC:
+        state = "running"
     else:
         state = "waiting"
 
@@ -247,7 +264,7 @@ def classify_window(win: dict, shell: dict | None, mon_w: int) -> dict:
         "fgProc": fg,
         "cwdShort": cwd_short,
         "idleSec": idle_sec,
-        "idleText": "jetzt" if idle_sec <= ACTIVE_THRESHOLD_SEC else fmt_duration(idle_sec),
+        "idleText": "jetzt" if state == "running" else fmt_duration(idle_sec),
         "label": label,
     })
     return item

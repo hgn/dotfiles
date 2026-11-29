@@ -186,7 +186,7 @@ Scope {
         })
 
         width: rails.railWidth - 20
-        height: 164
+        height: 170
         radius: 10
 
         readonly property string st: item.state || "app"
@@ -343,7 +343,7 @@ Scope {
             // 3. App / process name (+ subtle idle duration on the right)
             Item {
                 width: parent.width
-                height: 16
+                height: 22
 
                 Txt {
                     anchors.left: parent.left
@@ -351,7 +351,7 @@ Scope {
                     anchors.rightMargin: ageTxt.visible ? 6 : 0
                     anchors.verticalCenter: parent.verticalCenter
                     text: rails.displayName(card.item)
-                    size: 13
+                    size: 16
                     font.weight: Font.DemiBold
                     color: Theme.fgBright
                     elide: Text.ElideRight
@@ -363,7 +363,7 @@ Scope {
                     anchors.verticalCenter: parent.verticalCenter
                     visible: card.item.isTerm && card.item.idleText !== ""
                     text: card.st === "running" ? "●" : card.item.idleText
-                    size: 11
+                    size: 13
                     color: card.barColor
                 }
             }

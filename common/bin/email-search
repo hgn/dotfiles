@@ -1,0 +1,647 @@
+#!/usr/bin/env python3
+"""Interactive full-text email search via notmuch + fzf + NeoMutt.
+
+Default scope searches INBOX and keep (full-text via Xapian).
+Switch scopes live inside fzf with Ctrl-1..Ctrl-4, preview decoded
+plain-text/HTML messages + attachments, and press Enter to open the
+selected thread directly in mutt-offline (with background IMAP push on exit).
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import email
+import email.policy
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import unicodedata
+import urllib.parse
+from pathlib import Path
+
+DEFAULT_LIMIT = 250
+MAX_PREVIEW_MSGS = 6
+
+SCOPES: dict[str, tuple[str, str]] = {
+    "personal": (
+        "INBOX+keep",
+        "(folder:INBOX or folder:keep)",
+    ),
+    "extended": (
+        "+Sent/Arch",
+        "(folder:INBOX or folder:keep or folder:Sent or folder:Drafts or folder:Archive)",
+    ),
+    "all": (
+        "Alles",
+        "(not folder:Spam and not folder:/^Trash/)",
+    ),
+    "attachments": (
+        "Anhänge",
+        "(folder:INBOX or folder:keep) and tag:attachment",
+    ),
+}
+
+# Match muttrc-shared tag display rules
+HIDDEN_TAGS = frozenset({
+    "unread", "draft", "flagged", "passed", "replied", "attachment",
+    "signed", "encrypted", "inbox", "list", "keep-longer", "killed",
+})
+TAG_TRANSFORMS = {
+    "linux-pm": "pm",
+    "linux-pm-intel": "pm:intel",
+    "linux-perf": "perf",
+    "linux-trace": "trace",
+    "linux-bpf": "bpf",
+    "lkml": "lkml",
+    "keep-infty": "★",
+}
+
+# 256-color Dracula / Tokyo Night Amethyst palette (Kitty, Alacritty, tmux, SSH)
+C_RESET = "\033[0m"
+C_BOLD = "\033[1m"
+C_DIM = "\033[38;5;242m"
+C_QUOTE = "\033[38;5;244m"
+C_FG = "\033[38;5;252m"
+C_BRIGHT = "\033[1;38;5;255m"
+C_PURPLE = "\033[38;5;141m"
+C_PURPLE_B = "\033[1;38;5;141m"
+C_CYAN = "\033[38;5;117m"
+C_GREEN = "\033[38;5;84m"
+C_GOLD = "\033[38;5;221m"
+C_PINK = "\033[38;5;212m"
+C_RED = "\033[38;5;203m"
+C_HL = "\033[1;38;5;234;48;5;221m"
+
+
+SCOPE_ORDER = ("personal", "extended", "all", "attachments")
+
+
+def get_scope() -> str:
+    scope_file = os.environ.get("EMAIL_SEARCH_SCOPE_FILE")
+    if scope_file and os.path.isfile(scope_file):
+        val = Path(scope_file).read_text(encoding="utf-8").strip()
+        if val in SCOPES:
+            return val
+    return "personal"
+
+
+def set_scope(scope: str) -> None:
+    if scope not in SCOPES:
+        return
+    scope_file = os.environ.get("EMAIL_SEARCH_SCOPE_FILE")
+    if scope_file:
+        Path(scope_file).write_text(scope, encoding="utf-8")
+
+
+def cycle_scope() -> str:
+    cur = get_scope()
+    nxt = SCOPE_ORDER[(SCOPE_ORDER.index(cur) + 1) % len(SCOPE_ORDER)]
+    set_scope(nxt)
+    return nxt
+
+
+def build_query(scope: str, user_query: str) -> str:
+    _, base = SCOPES.get(scope, SCOPES["personal"])
+    q = user_query.strip()
+    if not q:
+        return base
+    return f"{base} and ({q})"
+
+
+def display_width(text: str) -> int:
+    w = 0
+    for ch in text:
+        if unicodedata.combining(ch):
+            continue
+        eaw = unicodedata.east_asian_width(ch)
+        w += 2 if eaw in ("W", "F") else 1
+    return w
+
+
+def fit_col(text: str, width: int) -> str:
+    """Truncate or pad text to exact terminal cell width."""
+    text = " ".join(text.replace("\t", " ").split())
+    out: list[str] = []
+    cur = 0
+    for ch in text:
+        if unicodedata.combining(ch):
+            continue
+        cw = 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+        if cur + cw > width:
+            # Replace last char(s) with ellipsis to fit within width
+            while out and cur + 1 > width:
+                popped = out.pop()
+                cur -= 2 if unicodedata.east_asian_width(popped) in ("W", "F") else 1
+            if cur + 1 <= width:
+                out.append("…")
+                cur += 1
+            break
+        out.append(ch)
+        cur += cw
+    return "".join(out) + (" " * max(0, width - cur))
+
+
+def format_date(ts: int, today: datetime.date) -> str:
+    dt = datetime.datetime.fromtimestamp(ts)
+    if dt.date() == today:
+        return f"{C_GOLD}{dt.strftime('Heute %H:%M')}{C_RESET}"
+    return f"{C_DIM}{dt.strftime('%Y-%m-%d ')}{C_RESET}"
+
+
+def format_tags(tags: list[str]) -> str:
+    shown: list[str] = []
+    for t in tags:
+        if t in HIDDEN_TAGS:
+            continue
+        label = TAG_TRANSFORMS.get(t, t)
+        color = C_GOLD if t == "keep-infty" else C_PURPLE
+        shown.append(f"{color}{label}{C_RESET}")
+    return ("  " + " ".join(shown)) if shown else ""
+
+
+def cmd_search(user_query: str, limit: int) -> int:
+    scope = get_scope()
+    full_query = build_query(scope, user_query)
+    cmd = [
+        "notmuch", "search",
+        "--format=json",
+        "--sort=newest-first",
+        f"--limit={limit}",
+        full_query,
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        err = (res.stderr.strip().splitlines() or ["Ungültige Suchsyntax"])[-1]
+        print(f"\t{C_RED}✗ {err}{C_RESET}")
+        return 0
+
+    try:
+        threads = json.loads(res.stdout) if res.stdout.strip() else []
+    except json.JSONDecodeError:
+        return 0
+
+    if not threads:
+        scope_label = SCOPES[scope][0]
+        print(f"\t{C_DIM}(keine Treffer in {scope_label} für „{user_query.strip()}“){C_RESET}")
+        return 0
+
+    today = datetime.date.today()
+    out_lines: list[str] = []
+    for item in threads:
+        tid = item.get("thread", "")
+        ts = int(item.get("timestamp", 0))
+        tags = item.get("tags", [])
+        unread = "unread" in tags
+        has_att = "attachment" in tags
+        total = int(item.get("total", 1))
+        authors = item.get("authors", "") or "(unbekannt)"
+        subject = item.get("subject", "") or "(kein Betreff)"
+        subject = " ".join(subject.replace("\t", " ").split())
+
+        dot = f"{C_PURPLE_B}●{C_RESET}" if unread else " "
+        date_s = format_date(ts, today)
+        author_s = fit_col(authors, 22)
+        author_col = f"{C_CYAN}{author_s}{C_RESET}" if unread else f"{C_DIM}{author_s}{C_RESET}"
+        att_s = f"{C_GOLD}󰁦{C_RESET}" if has_att else " "
+        cnt_s = f"{C_DIM}[{total}]{C_RESET} " if total > 1 else ""
+        subj_col = f"{C_BRIGHT}{subject}{C_RESET}" if unread else f"{C_FG}{subject}{C_RESET}"
+        tags_s = format_tags(tags)
+
+        line = f"{tid}\t{dot} {date_s} {author_col} {att_s} {cnt_s}{subj_col}{tags_s}"
+        out_lines.append(line)
+
+    sys.stdout.write("\n".join(out_lines) + "\n")
+    return 0
+
+
+def format_size(n: int) -> str:
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.0f} KB"
+    return f"{n / (1024 * 1024):.1f} MB"
+
+
+def html_to_text(html: str, cols: int) -> str:
+    if shutil.which("w3m"):
+        try:
+            res = subprocess.run(
+                ["w3m", "-dump", "-T", "text/html", "-I", "UTF-8", "-O", "UTF-8", "-cols", str(max(40, cols))],
+                input=html,
+                capture_output=True,
+                text=True,
+                timeout=4,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                return res.stdout
+        except Exception:
+            pass
+    # Fallback: strip tags crudely
+    text = re.sub(r"(?is)<(script|style).*?>.*?</\1>", "", html)
+    text = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</tr>|</li>", "\n", text)
+    text = re.sub(r"<[^>]+>", "", text)
+    return text
+
+
+def extract_parts(msg: email.message.EmailMessage, cols: int) -> tuple[str, list[tuple[str, int]]]:
+    plain_parts: list[str] = []
+    html_parts: list[str] = []
+    attachments: list[tuple[str, int]] = []
+
+    if msg.is_multipart():
+        for part in msg.walk():
+            if part.is_multipart():
+                continue
+            disp = (part.get_content_disposition() or "").lower()
+            ctype = part.get_content_type()
+            fname = part.get_filename()
+            payload = part.get_payload(decode=True)
+            size = len(payload) if payload is not None else 0
+
+            if disp == "attachment" or (fname and ctype not in ("text/plain", "text/html")):
+                attachments.append((fname or ctype, size))
+                continue
+
+            if ctype == "text/plain" and payload is not None:
+                charset = part.get_content_charset() or "utf-8"
+                plain_parts.append(payload.decode(charset, errors="replace"))
+            elif ctype == "text/html" and payload is not None:
+                charset = part.get_content_charset() or "utf-8"
+                html_parts.append(payload.decode(charset, errors="replace"))
+    else:
+        ctype = msg.get_content_type()
+        payload = msg.get_payload(decode=True)
+        if payload is not None:
+            charset = msg.get_content_charset() or "utf-8"
+            decoded = payload.decode(charset, errors="replace")
+            if ctype == "text/html":
+                html_parts.append(decoded)
+            else:
+                plain_parts.append(decoded)
+
+    body = "\n".join(p.strip("\r\n") for p in plain_parts if p.strip())
+    if not body and html_parts:
+        body = html_to_text("\n".join(html_parts), cols).strip("\r\n")
+    return body, attachments
+
+
+def extract_highlight_terms(user_query: str) -> list[str]:
+    terms: list[str] = []
+    skip_words = {"and", "or", "not", "near", "adj"}
+    # Remove quoted or prefixed tokens carefully
+    for tok in re.findall(r'"([^"]+)"|(\S+)', user_query):
+        word = tok[0] or tok[1]
+        word = word.strip("()")
+        if not word or word.lower() in skip_words:
+            continue
+        if ":" in word:
+            prefix, val = word.split(":", 1)
+            if prefix.lower() in ("subject", "from", "to", "body") and len(val) >= 2:
+                terms.append(val.strip('"'))
+            continue
+        if len(word) >= 2:
+            terms.append(word)
+    # Deduplicate longest-first
+    return sorted(set(terms), key=len, reverse=True)[:8]
+
+
+def highlight_text(text: str, pattern: re.Pattern[str] | None, base_color: str = "") -> str:
+    if not pattern:
+        return f"{base_color}{text}{C_RESET}" if base_color else text
+    return (
+        (base_color if base_color else "")
+        + pattern.sub(lambda m: f"{C_HL}{m.group(0)}{C_RESET}{base_color}", text)
+        + (C_RESET if base_color else "")
+    )
+
+
+def mail_root_path() -> Path:
+    res = subprocess.run(
+        ["notmuch", "config", "get", "database.mail_root"],
+        capture_output=True, text=True,
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        return Path(res.stdout.strip())
+    return Path.home() / ".mail"
+
+
+def folder_from_file(path_str: str, root: Path) -> str:
+    try:
+        rel = Path(path_str).relative_to(root)
+        return rel.parts[0] if rel.parts else "?"
+    except ValueError:
+        return Path(path_str).parent.parent.name
+
+
+def cmd_preview(thread_id: str, user_query: str) -> int:
+    tid = thread_id.strip()
+    if not tid:
+        print(f"{C_DIM}Keine E-Mail ausgewählt.{C_RESET}")
+        return 0
+
+    cols = int(os.environ.get("FZF_PREVIEW_COLUMNS", "80"))
+    root = mail_root_path()
+
+    # Fetch files & tags in two tiny fast calls
+    files_res = subprocess.run(
+        ["notmuch", "search", "--output=files", "--sort=newest-first", f"thread:{tid}"],
+        capture_output=True, text=True,
+    )
+    files = [line for line in files_res.stdout.splitlines() if line and os.path.isfile(line)]
+    if not files:
+        print(f"{C_RED}Mail-Datei für thread:{tid} nicht gefunden.{C_RESET}")
+        return 0
+
+    tags_res = subprocess.run(
+        ["notmuch", "search", "--output=tags", f"thread:{tid}"],
+        capture_output=True, text=True,
+    )
+    tags = [t.strip() for t in tags_res.stdout.splitlines() if t.strip()]
+
+    terms = extract_highlight_terms(user_query)
+    hl_re = re.compile("|".join(re.escape(t) for t in terms), re.IGNORECASE) if terms else None
+
+    total_msgs = len(files)
+    shown_files = files[:MAX_PREVIEW_MSGS]
+    rule = "─" * max(20, min(cols - 2, 100))
+
+    for idx, fpath in enumerate(shown_files):
+        try:
+            with open(fpath, "rb") as f:
+                msg = email.message_from_binary_file(f, policy=email.policy.default)
+        except Exception as exc:
+            print(f"{C_RED}Fehler beim Lesen: {exc}{C_RESET}")
+            continue
+
+        folder = folder_from_file(fpath, root)
+        hdr_from = str(msg.get("From", "") or "")
+        hdr_to = str(msg.get("To", "") or "")
+        hdr_cc = str(msg.get("Cc", "") or "")
+        hdr_date = str(msg.get("Date", "") or "")
+        hdr_subj = str(msg.get("Subject", "") or "(kein Betreff)")
+        body, attachments = extract_parts(msg, cols - 2)
+
+        if idx > 0:
+            print(f"\n{C_PURPLE}{rule}{C_RESET}\n")
+
+        if total_msgs > 1:
+            print(f"{C_DIM}Nachricht {idx + 1}/{total_msgs}{C_RESET}  {C_PURPLE}[{folder}]{C_RESET}")
+        else:
+            tag_str = " ".join(tags)
+            print(f"{C_PURPLE}[{folder}]{C_RESET}  {C_DIM}{tag_str}{C_RESET}")
+
+        print(f"{C_PURPLE_B}Subject:{C_RESET} {highlight_text(hdr_subj, hl_re, C_BRIGHT)}")
+        print(f"{C_PURPLE}From:   {C_RESET} {highlight_text(hdr_from, hl_re, C_CYAN)}")
+        if hdr_to:
+            print(f"{C_PURPLE}To:     {C_RESET} {C_FG}{hdr_to}{C_RESET}")
+        if hdr_cc:
+            print(f"{C_PURPLE}Cc:     {C_RESET} {C_DIM}{hdr_cc}{C_RESET}")
+        if hdr_date:
+            print(f"{C_PURPLE}Date:   {C_RESET} {C_GOLD}{hdr_date}{C_RESET}")
+
+        if attachments:
+            att_list = ", ".join(f"󰁦 {name} ({format_size(sz)})" for name, sz in attachments)
+            print(f"{C_PURPLE}Attach: {C_RESET} {C_GOLD}{att_list}{C_RESET}")
+
+        print(f"{C_DIM}{rule}{C_RESET}")
+
+        if not body:
+            print(f"{C_DIM}(kein darstellbarer Textinhalt){C_RESET}")
+        else:
+            lines = body.splitlines()
+            # Cap single message preview to avoid flooding fzf with 20k-line patches
+            truncated = len(lines) > 400
+            for ln in lines[:400]:
+                if ln.lstrip().startswith(">"):
+                    print(highlight_text(ln, hl_re, C_QUOTE))
+                else:
+                    print(highlight_text(ln, hl_re, ""))
+            if truncated:
+                print(f"\n{C_DIM}… ({len(lines) - 400} weitere Zeilen — Enter öffnet vollständig in NeoMutt){C_RESET}")
+
+    if total_msgs > MAX_PREVIEW_MSGS:
+        rest = total_msgs - MAX_PREVIEW_MSGS
+        print(f"\n{C_PURPLE}… (+{rest} ältere Nachrichten im Thread — Enter öffnet alle in NeoMutt){C_RESET}")
+    return 0
+
+
+def spawn_fast_sync_bg() -> None:
+    sync_bin = shutil.which("email-sync") or str(Path.home() / "bin" / "email-sync")
+    if os.path.isfile(sync_bin) and os.access(sync_bin, os.X_OK):
+        subprocess.Popen(
+            [sync_bin, "--fast"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+
+def open_in_neomutt(notmuch_query: str) -> int:
+    muttrc = os.path.expanduser("~/.mutt/muttrc-offline")
+    encoded = urllib.parse.quote(notmuch_query, safe="")
+    url = f"notmuch://?query={encoded}"
+    cmd = ["neomutt", "-F", muttrc, "-f", url]
+    rc = subprocess.call(cmd)
+    spawn_fast_sync_bg()
+    return rc
+
+
+def cmd_open_thread(thread_id: str) -> int:
+    tid = thread_id.strip()
+    if not tid:
+        return 0
+    return open_in_neomutt(f"thread:{tid}")
+
+
+def cmd_open_query(user_query: str) -> int:
+    scope = get_scope()
+    full_query = build_query(scope, user_query)
+    return open_in_neomutt(full_query)
+
+
+def cmd_copy_id(thread_id: str) -> int:
+    tid = thread_id.strip()
+    if not tid:
+        return 0
+    res = subprocess.run(
+        ["notmuch", "search", "--output=messages", "--sort=newest-first", "--limit=1", f"thread:{tid}"],
+        capture_output=True, text=True,
+    )
+    mid = res.stdout.strip()
+    if not mid:
+        return 0
+    if shutil.which("wl-copy"):
+        subprocess.run(["wl-copy"], input=mid, text=True)
+    elif shutil.which("xclip"):
+        subprocess.run(["xclip", "-selection", "clipboard"], input=mid, text=True)
+    if shutil.which("notify-send"):
+        subprocess.Popen(
+            ["notify-send", "-a", "email-search", "-i", "mail-unread", "Message-ID kopiert", mid],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    return 0
+
+
+def build_header(active_scope: str) -> str:
+    parts = []
+    keys = [("personal", "F1"), ("extended", "F2"), ("all", "F3"), ("attachments", "F4")]
+    for key, shortcut in keys:
+        label = SCOPES[key][0]
+        if key == active_scope:
+            parts.append(f"{C_PURPLE_B}[{shortcut} {label}]{C_RESET}")
+        else:
+            parts.append(f"{C_DIM}{shortcut} {label}{C_RESET}")
+    scopes_bar = "  ".join(parts) + f"  {C_DIM}(Tab: wechseln){C_RESET}"
+    actions = f"{C_DIM}Enter: Mutt · C-X: alle Treffer · C-O: Mutt+zurück · C-Y: ID · C-/: Preview{C_RESET}"
+    return f"{scopes_bar}\n{actions}"
+
+
+def run_interactive(initial_scope: str, initial_query: str, limit: int) -> int:
+    if not shutil.which("fzf"):
+        sys.stderr.write("email-search: fzf ist nicht installiert.\n")
+        return 1
+    if not shutil.which("notmuch"):
+        sys.stderr.write("email-search: notmuch ist nicht installiert.\n")
+        return 1
+
+    self_bin = shlex.quote(os.path.abspath(__file__))
+    tmp = tempfile.NamedTemporaryFile(prefix="email-search-scope-", mode="w", delete=False)
+    try:
+        tmp.write(initial_scope)
+        tmp.close()
+
+        env = os.environ.copy()
+        env["EMAIL_SEARCH_SCOPE_FILE"] = tmp.name
+        env["FZF_DEFAULT_OPTS"] = ""
+
+        reload_cmd = f"{self_bin} --_search {limit} {{q}}"
+        preview_cmd = f"{self_bin} --_preview {{1}} {{q}}"
+        open_thread_cmd = f"{self_bin} --_open-thread {{1}}"
+        open_query_cmd = f"{self_bin} --_open-query {{q}}"
+        copy_id_cmd = f"{self_bin} --_copy-id {{1}}"
+
+        def scope_bind(hotkey: str, scope_key: str) -> str:
+            label = SCOPES[scope_key][0]
+            return (
+                f"{hotkey}:"
+                f"execute-silent({self_bin} --_set-scope {scope_key})"
+                f"+change-prompt({label} ❯ )"
+                f"+transform-header({self_bin} --_header {scope_key})"
+                f"+reload({reload_cmd})"
+            )
+
+        tab_bind = (
+            f"tab:"
+            f"execute-silent({self_bin} --_cycle-scope)"
+            f"+transform-prompt({self_bin} --_prompt)"
+            f"+transform-header({self_bin} --_header)"
+            f"+reload({reload_cmd})"
+        )
+
+        fzf_cmd = [
+            "fzf",
+            "--ansi",
+            "--disabled",
+            "--height=100%",
+            "--layout=reverse",
+            "--border=rounded",
+            "--info=inline-right",
+            "--delimiter=\t",
+            "--with-nth=2..",
+            f"--prompt={SCOPES[initial_scope][0]} ❯ ",
+            f"--header={build_header(initial_scope)}",
+            f"--query={initial_query}",
+            f"--preview={preview_cmd}",
+            "--preview-window=right:55%:wrap:border-left",
+            "--color=bg+:#282a36,fg+:#f8f8f2,hl:#bd93f9,hl+:#bd93f9,pointer:#bd93f9,prompt:#bd93f9,info:#6272a4,border:#44475a,header:#f8f8f2",
+            "--bind", f"start:reload({reload_cmd})",
+            "--bind", f"change:reload:sleep 0.08; {reload_cmd}",
+            "--bind", f"enter:become({open_thread_cmd})",
+            "--bind", f"ctrl-x:become({open_query_cmd})",
+            "--bind", f"ctrl-o:execute({open_thread_cmd})+reload({reload_cmd})",
+            "--bind", f"ctrl-y:execute-silent({copy_id_cmd})",
+            "--bind", "ctrl-d:preview-half-page-down",
+            "--bind", "ctrl-u:preview-half-page-up",
+            "--bind", "ctrl-/:change-preview-window(down:55%:wrap:border-top|hidden|right:55%:wrap:border-left)",
+            "--bind", tab_bind,
+            "--bind", scope_bind("f1", "personal"),
+            "--bind", scope_bind("f2", "extended"),
+            "--bind", scope_bind("f3", "all"),
+            "--bind", scope_bind("f4", "attachments"),
+        ]
+
+        res = subprocess.run(fzf_cmd, env=env)
+        # fzf returns 130 on Esc/Ctrl-C -> normal user abort
+        return 0 if res.returncode in (0, 130) else res.returncode
+    finally:
+        try:
+            os.unlink(tmp.name)
+        except OSError:
+            pass
+
+
+def main() -> int:
+    # Internal subcommands invoked by fzf bindings (handled before argparse so
+    # user queries starting with '-' like '-spam' are never treated as flags)
+    if len(sys.argv) >= 2 and sys.argv[1].startswith("--_"):
+        sub = sys.argv[1]
+        if sub == "--_set-scope" and len(sys.argv) >= 3:
+            set_scope(sys.argv[2])
+            return 0
+        if sub == "--_cycle-scope":
+            cycle_scope()
+            return 0
+        if sub == "--_prompt":
+            print(f"{SCOPES[get_scope()][0]} ❯ ")
+            return 0
+        if sub == "--_header":
+            scope = sys.argv[2] if len(sys.argv) >= 3 else get_scope()
+            print(build_header(scope))
+            return 0
+        if sub == "--_search" and len(sys.argv) >= 3:
+            limit = int(sys.argv[2])
+            query = sys.argv[3] if len(sys.argv) >= 4 else ""
+            return cmd_search(query, limit)
+        if sub == "--_preview":
+            tid = sys.argv[2] if len(sys.argv) >= 3 else ""
+            query = sys.argv[3] if len(sys.argv) >= 4 else ""
+            return cmd_preview(tid, query)
+        if sub == "--_open-thread":
+            return cmd_open_thread(sys.argv[2] if len(sys.argv) >= 3 else "")
+        if sub == "--_open-query":
+            return cmd_open_query(sys.argv[2] if len(sys.argv) >= 3 else "")
+        if sub == "--_copy-id":
+            return cmd_copy_id(sys.argv[2] if len(sys.argv) >= 3 else "")
+        return 2
+
+    parser = argparse.ArgumentParser(
+        prog="email-search",
+        description="Interaktive Volltext-E-Mail-Suche mit notmuch + fzf + NeoMutt",
+    )
+    parser.add_argument("-a", "--all", action="store_true", help="Starte im Scope 'Alles' (inkl. Mailinglisten)")
+    parser.add_argument("-e", "--extended", action="store_true", help="Starte im Scope '+Sent/Arch'")
+    parser.add_argument("-f", "--attachments", action="store_true", help="Starte im Scope 'Anhänge'")
+    parser.add_argument("-l", "--limit", type=int, default=DEFAULT_LIMIT, help=f"Max. Treffer (Default: {DEFAULT_LIMIT})")
+    parser.add_argument("query", nargs="*", help="Optionale Start-Suchanfrage")
+    args = parser.parse_args()
+
+    initial_scope = "personal"
+    if args.all:
+        initial_scope = "all"
+    elif args.extended:
+        initial_scope = "extended"
+    elif args.attachments:
+        initial_scope = "attachments"
+
+    return run_interactive(initial_scope, " ".join(args.query), args.limit)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

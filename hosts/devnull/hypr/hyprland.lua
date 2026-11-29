@@ -89,7 +89,7 @@ hl.config({
         rounding       = 10,
         rounding_power = 2.6,
         active_opacity   = 1.0,
-        inactive_opacity = 1.0,
+        inactive_opacity = 0.88,
 
         shadow = {
             enabled        = true,
@@ -110,8 +110,8 @@ hl.config({
 
         blur = {
             enabled   = true,
-            size      = 8,
-            passes    = 3,
+            size      = 6,
+            passes    = 2,
             noise     = 0.02,
             vibrancy  = 0.25,
             popups    = true,
@@ -180,7 +180,8 @@ hl.workspace_rule({ workspace = "4", layout = "monocle" })
 --   5 Frost     ice hairline frame, calm like Fokus (no heavy blur/motion blur)
 --   6 Phosphor  green CRT: square, hard green frame, hard offset shadow, calm
 -- Everything is static and calm on purpose for the iGPU 4K desktop: no wobble,
--- no spring overshoot, no glow, no motion blur, opaque windows.
+-- no spring overshoot, no glow, no motion blur; subtle inactive transparency
+-- with lightweight 2-pass blur so inactive edge strips recede softly.
 local function grad(colors, angle) return { colors = colors, angle = angle or 45 } end
 local NONE = "rgba(00000000)"
 
@@ -188,12 +189,13 @@ local BASE = {
     general = { gaps_in = 5, gaps_out = 10, border_size = 2,
                 col = { active_border = "rgba(7aa2f7ff)", inactive_border = "rgba(41486866)" } },
     decoration = {
-        rounding = 10, active_opacity = 1.0, inactive_opacity = 1.0, dim_inactive = false,
+        rounding = 10, active_opacity = 1.0, inactive_opacity = 0.88,
+        dim_inactive = true, dim_strength = 0.2,
         shadow = { enabled = true, range = 16, render_power = 3, sharp = false, offset = { 0, 6 },
                    color = "rgba(000000cc)", color_inactive = "rgba(00000066)" },
         glow   = { enabled = false, range = 12, render_power = 3, color = NONE, color_inactive = NONE },
         -- special = true blurs the whole screen behind the drop-down terminal
-        blur   = { enabled = true, variant = 0, size = 8, passes = 3, vibrancy = 0.25, special = true },
+        blur   = { enabled = true, variant = 0, size = 6, passes = 2, vibrancy = 0.25, special = true },
         dim_special = 0.0,
         wobble = { enabled = false },
         motion_blur = { enabled = false },
@@ -205,20 +207,20 @@ local THEMES = {
         general = { border_size = 2,
                     col = { active_border = grad({ "rgba(7aa2f7cc)", "rgba(bb9af7cc)" }, 90),
                             inactive_border = "rgba(2a2e4299)" } },
-        decoration = { rounding = 10, dim_inactive = true, dim_strength = 0.45 },
+        decoration = { rounding = 10, dim_strength = 0.35 },
     } },
     aurora = { calm = true, cfg = {
         general = { border_size = 2,
                     col = { active_border = grad({ "rgba(9ece6aff)", "rgba(73dacaff)", "rgba(7aa2f7ff)",
                                                    "rgba(bb9af7ff)", "rgba(9ece6aff)" }, 0),
                             inactive_border = "rgba(1f3a3a88)" } },
-        decoration = { rounding = 12, dim_inactive = true, dim_strength = 0.25 },
+        decoration = { rounding = 12 },
     } },
     neon = { calm = true, cfg = {
         general = { border_size = 2,
                     col = { active_border = grad({ "rgba(ff7edbff)", "rgba(bb9af7ff)", "rgba(36f9f6ff)" }, 45),
                             inactive_border = "rgba(41486866)" } },
-        decoration = { rounding = 10, dim_inactive = true, dim_strength = 0.3 },
+        decoration = { rounding = 10 },
     } },
     glut = { still = true, cfg = {
         -- workspace 4 (monocle): no effects at all, windows just appear and
@@ -226,13 +228,13 @@ local THEMES = {
         general = { border_size = 3,
                     col = { active_border = grad({ "rgba(ff9e64ff)", "rgba(f7768eff)", "rgba(e0af68ff)" }, 135),
                             inactive_border = "rgba(3b2a2488)" } },
-        decoration = { rounding = 8, shadow = { enabled = false } },
+        decoration = { rounding = 8, inactive_opacity = 1.0, dim_inactive = false, shadow = { enabled = false } },
     } },
     frost = { calm = true, cfg = {
         general = { border_size = 1,
                     col = { active_border = grad({ "rgba(ffffffcc)", "rgba(7dcfff66)" }, 135),
                             inactive_border = "rgba(ffffff22)" } },
-        decoration = { rounding = 14, dim_inactive = true, dim_strength = 0.25 },
+        decoration = { rounding = 14 },
     } },
     phosphor = { calm = true, cfg = {
         general = { border_size = 2, col = { active_border = "rgba(33ff66ff)", inactive_border = "rgba(1a5c2aff)" } },

@@ -162,10 +162,14 @@ hl.animation({ leaf = "specialWorkspaceOut", enabled = true, speed = 7, bezier =
 ---- PER-WORKSPACE LAYOUTS --------
 -----------------------------------
 -- workspaces 1..3: reserve permanent left/right side margins for Quickshell SideRails
--- (instead of toggling layer exclusiveZone, which would SIGWINCH/redraw every
--- terminal and reset its idle timer on every workspace switch).
+-- and push off-screen scrolling neighbours past the monitor edge (horizontal gaps_in = 130)
+-- so the transparent rails show pure wallpaper with zero neighbour windows peeking behind.
 for _, ws_id in ipairs({ "1", "2", "3" }) do
-    hl.workspace_rule({ workspace = ws_id, gaps_out = { top = 10, right = 246, bottom = 10, left = 246 } })
+    hl.workspace_rule({
+        workspace = ws_id,
+        gaps_in   = { top = 5, right = 130, bottom = 5, left = 130 },
+        gaps_out  = { top = 10, right = 246, bottom = 10, left = 246 },
+    })
 end
 -- workspace 4: monocle, every window fills the screen and they are stacked;
 -- ALT+Tab / ALT+SHIFT+Tab flips through them. All others stay "scrolling".

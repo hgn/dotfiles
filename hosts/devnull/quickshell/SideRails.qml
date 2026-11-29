@@ -446,23 +446,13 @@ Scope {
         margins.top: Theme.barHeight
         implicitWidth: rails.railWidth
         // Permanent side margins are reserved per-workspace via Hyprland's
-        // workspace_rule (gaps_out on WS 3), so toggling visible never changes
+        // workspace_rule (gaps_out on WS 1..3), so toggling visible never changes
         // exclusiveZone or triggers SIGWINCH redraws on workspace switches.
         exclusiveZone: 0
-        color: "#0d0d16"
+        color: "transparent"
         WlrLayershell.namespace: "qs-siderails"
         WlrLayershell.layer: WlrLayer.Top
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-
-        // Crisp 1px separator towards the center window
-        Rectangle {
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            anchors.right: railWin.isLeft ? parent.right : undefined
-            anchors.left: !railWin.isLeft ? parent.left : undefined
-            width: 1
-            color: Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.20)
-        }
 
         // Hidden tiny grabber in the left rail that periodically snapshots the
         // currently active center window into /tmp/qs-siderails/<addr>.png so

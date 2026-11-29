@@ -356,32 +356,28 @@ Scope {
                     color: Theme.dim
                 }
 
-                // Subtle step distance badge on the inner corner facing the main window
+                // Crisp circular step number badge on the inner corner facing the main window
                 Rectangle {
                     anchors.top: parent.top
                     anchors.right: card.isLeft ? parent.right : undefined
                     anchors.left: !card.isLeft ? parent.left : undefined
-                    anchors.margins: 5
-                    height: 22
-                    width: stepTxt.implicitWidth + 12
-                    radius: 6
-                    color: card.isNext
-                        ? Qt.rgba(0.11, 0.09, 0.20, 0.92)
-                        : Qt.rgba(0.05, 0.05, 0.09, 0.78)
-                    border.width: 1
+                    anchors.margins: 6
+                    width: 30
+                    height: 30
+                    radius: 15
+                    color: "#050508"
+                    border.width: card.isNext ? 1.5 : 1
                     border.color: card.isNext
-                        ? Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.75)
-                        : Qt.rgba(1, 1, 1, 0.10)
+                        ? Theme.purple
+                        : Qt.rgba(1, 1, 1, 0.35)
 
                     Txt {
                         id: stepTxt
                         anchors.centerIn: parent
-                        size: 12
-                        font.weight: card.isNext ? Font.Bold : Font.Medium
-                        color: card.isNext ? Theme.purple : Qt.rgba(0.75, 0.79, 0.96, 0.72)
-                        text: card.isNext
-                            ? (card.isLeft ? "◀ 1" : "1 ▶")
-                            : String(card.stepIndex)
+                        size: 16
+                        font.weight: Font.Bold
+                        color: "#ffffff"
+                        text: String(card.stepIndex)
                     }
                 }
             }

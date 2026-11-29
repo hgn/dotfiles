@@ -86,14 +86,14 @@ hl.config({
     dwindle = { preserve_split = true, force_split = 2 },
 
     decoration = {
-        rounding       = 12,
+        rounding       = 10,
         rounding_power = 2.6,
         active_opacity   = 1.0,
-        inactive_opacity = 0.92,
+        inactive_opacity = 1.0,
 
         shadow = {
             enabled        = true,
-            range          = 24,
+            range          = 16,
             render_power   = 3,
             offset         = { 0, 6 },
             color          = "rgba(0b0b12bb)",
@@ -101,10 +101,10 @@ hl.config({
         },
 
         glow = {
-            enabled        = true,
+            enabled        = false,
             range          = 12,
             render_power   = 3,
-            color          = "rgba(bb9af740)",
+            color          = "rgba(00000000)",
             color_inactive = "rgba(00000000)",
         },
 
@@ -117,11 +117,8 @@ hl.config({
             popups    = true,
         },
 
-        -- the GNOME session ran Burn My Windows; this is the Hyprland flavour
         wobble = {
-            enabled   = true,
-            stiffness = 260,
-            damping   = 18,
+            enabled = false,
         },
     },
 
@@ -146,10 +143,10 @@ hl.curve("overshot", { type = "bezier", points = { {0.05, 0.9}, {0.1, 1.08} } })
 hl.curve("fluent",   { type = "bezier", points = { {0.25, 1}, {0.5, 1} } })
 hl.curve("bouncy",   { type = "spring", mass = 1, stiffness = 210, damping = 19 })
 
-hl.animation({ leaf = "windows",     enabled = true, speed = 5,   spring = "bouncy" })
-hl.animation({ leaf = "windowsIn",   enabled = true, speed = 5,   spring = "bouncy", style = "popin 80%" })
+hl.animation({ leaf = "windows",     enabled = true, speed = 4,   bezier = "fluent" })
+hl.animation({ leaf = "windowsIn",   enabled = true, speed = 4,   bezier = "fluent", style = "popin 95%" })
 hl.animation({ leaf = "windowsOut",  enabled = true, speed = 3,   bezier = "fluent", style = "popin 80%" })
-hl.animation({ leaf = "windowsMove", enabled = true, speed = 5,   spring = "bouncy" })
+hl.animation({ leaf = "windowsMove", enabled = true, speed = 4,   bezier = "fluent" })
 hl.animation({ leaf = "border",      enabled = true, speed = 8,   bezier = "fluent" })
 hl.animation({ leaf = "borderangle", enabled = true, speed = 30,  bezier = "fluent" })
 hl.animation({ leaf = "fade",        enabled = true, speed = 4,   bezier = "fluent" })
@@ -175,16 +172,15 @@ hl.workspace_rule({ workspace = "4", layout = "monocle" })
 -- swapped on every workspace change. Every theme starts from BASE, so no
 -- setting leaks from one room into the next.
 --   1 Fokus     distraction free: opaque, near-black terminal, unfocused windows
---               dimmed, thin static frame, no wobble, no spring, no glow
---   2 Neon      synthwave border, calm like Fokus (no wobble, no spring, no glow)
---   3 Aurora    northern lights: green-teal-violet frame and glow
+--               dimmed, thin static frame, calm (no wobble, no spring, no glow)
+--   2 Neon      synthwave border, calm like Fokus
+--   3 Aurora    northern lights border, calm like Fokus
 --   4 Glut      monocle, completely still: orange-red frame, no animations,
 --               no wobble, no fade, no glow or shadow
---   5 Frost     ice glass: hairline frame, heavy blur, motion blur while moving
---   6 Phosphor  green CRT: square, hard green frame, hard offset shadow
--- Everything is static on purpose: no "loop" animations, they redraw every
--- frame and kept Hyprland at ~19 % CPU while idle. Effects only cost while
--- something actually moves.
+--   5 Frost     ice hairline frame, calm like Fokus (no heavy blur/motion blur)
+--   6 Phosphor  green CRT: square, hard green frame, hard offset shadow, calm
+-- Everything is static and calm on purpose for the iGPU 4K desktop: no wobble,
+-- no spring overshoot, no glow, no motion blur, opaque windows.
 local function grad(colors, angle) return { colors = colors, angle = angle or 45 } end
 local NONE = "rgba(00000000)"
 
@@ -192,14 +188,14 @@ local BASE = {
     general = { gaps_in = 5, gaps_out = 10, border_size = 2,
                 col = { active_border = "rgba(7aa2f7ff)", inactive_border = "rgba(41486866)" } },
     decoration = {
-        rounding = 12, active_opacity = 1.0, inactive_opacity = 0.92, dim_inactive = false,
-        shadow = { enabled = true, range = 24, render_power = 3, sharp = false, offset = { 0, 6 },
-                   color = "rgba(0b0b12bb)", color_inactive = "rgba(0b0b1266)" },
+        rounding = 10, active_opacity = 1.0, inactive_opacity = 1.0, dim_inactive = false,
+        shadow = { enabled = true, range = 16, render_power = 3, sharp = false, offset = { 0, 6 },
+                   color = "rgba(000000cc)", color_inactive = "rgba(00000066)" },
         glow   = { enabled = false, range = 12, render_power = 3, color = NONE, color_inactive = NONE },
         -- special = true blurs the whole screen behind the drop-down terminal
         blur   = { enabled = true, variant = 0, size = 8, passes = 3, vibrancy = 0.25, special = true },
         dim_special = 0.0,
-        wobble = { enabled = true, stiffness = 260, damping = 18 },
+        wobble = { enabled = false },
         motion_blur = { enabled = false },
     },
 }
@@ -209,29 +205,20 @@ local THEMES = {
         general = { border_size = 2,
                     col = { active_border = grad({ "rgba(7aa2f7cc)", "rgba(bb9af7cc)" }, 90),
                             inactive_border = "rgba(2a2e4299)" } },
-        decoration = { rounding = 10, active_opacity = 1.0, inactive_opacity = 1.0,
-                       dim_inactive = true, dim_strength = 0.45,
-                       shadow = { range = 16, color = "rgba(000000cc)", color_inactive = "rgba(00000066)" },
-                       wobble = { enabled = false } },
+        decoration = { rounding = 10, dim_inactive = true, dim_strength = 0.45 },
     } },
-    aurora = { cfg = {
-        general = { border_size = 3,
+    aurora = { calm = true, cfg = {
+        general = { border_size = 2,
                     col = { active_border = grad({ "rgba(9ece6aff)", "rgba(73dacaff)", "rgba(7aa2f7ff)",
                                                    "rgba(bb9af7ff)", "rgba(9ece6aff)" }, 0),
                             inactive_border = "rgba(1f3a3a88)" } },
-        decoration = { rounding = 16, inactive_opacity = 0.9,
-                       glow = { enabled = true, range = 18,
-                                color = grad({ "rgba(73daca55)", "rgba(bb9af755)", "rgba(9ece6a55)" }, 0) } },
+        decoration = { rounding = 12, dim_inactive = true, dim_strength = 0.25 },
     } },
     neon = { calm = true, cfg = {
         general = { border_size = 2,
                     col = { active_border = grad({ "rgba(ff7edbff)", "rgba(bb9af7ff)", "rgba(36f9f6ff)" }, 45),
                             inactive_border = "rgba(41486866)" } },
-        decoration = { rounding = 10, active_opacity = 1.0, inactive_opacity = 1.0,
-                       dim_inactive = true, dim_strength = 0.3,
-                       shadow = { range = 16, color = "rgba(000000cc)", color_inactive = "rgba(00000066)" },
-                       glow = { enabled = false },
-                       wobble = { enabled = false } },
+        decoration = { rounding = 10, dim_inactive = true, dim_strength = 0.3 },
     } },
     glut = { still = true, cfg = {
         -- workspace 4 (monocle): no effects at all, windows just appear and
@@ -239,28 +226,19 @@ local THEMES = {
         general = { border_size = 3,
                     col = { active_border = grad({ "rgba(ff9e64ff)", "rgba(f7768eff)", "rgba(e0af68ff)" }, 135),
                             inactive_border = "rgba(3b2a2488)" } },
-        decoration = { rounding = 8, active_opacity = 1.0, inactive_opacity = 1.0,
-                       shadow = { enabled = false },
-                       glow = { enabled = false },
-                       wobble = { enabled = false },
-                       motion_blur = { enabled = false } },
+        decoration = { rounding = 8, shadow = { enabled = false } },
     } },
-    frost = { cfg = {
+    frost = { calm = true, cfg = {
         general = { border_size = 1,
                     col = { active_border = grad({ "rgba(ffffffcc)", "rgba(7dcfff66)" }, 135),
                             inactive_border = "rgba(ffffff22)" } },
-        decoration = { rounding = 22, active_opacity = 0.94, inactive_opacity = 0.78,
-                       shadow = { range = 40, render_power = 2, offset = { 0, 12 }, color = "rgba(00000077)" },
-                       glow = { enabled = true, range = 10, color = "rgba(7dcfff33)" },
-                       blur = { size = 12, passes = 4, vibrancy = 0.5 },
-                       motion_blur = { enabled = true, samples = 8 } },
+        decoration = { rounding = 14, dim_inactive = true, dim_strength = 0.25 },
     } },
-    phosphor = { cfg = {
+    phosphor = { calm = true, cfg = {
         general = { border_size = 2, col = { active_border = "rgba(33ff66ff)", inactive_border = "rgba(1a5c2aff)" } },
-        decoration = { rounding = 0, inactive_opacity = 1.0,
+        decoration = { rounding = 0,
                        shadow = { range = 1, render_power = 1, sharp = true, offset = { 8, 8 },
-                                  color = "rgba(0f3d1cff)", color_inactive = "rgba(0a1f10aa)" },
-                       glow = { enabled = true, range = 10, color = "rgba(33ff6650)" } },
+                                  color = "rgba(0f3d1cff)", color_inactive = "rgba(0a1f10aa)" } },
     } },
 }
 

@@ -106,12 +106,63 @@ def cycle_scope() -> str:
     return nxt
 
 
+PREFIX_FIELDS = frozenset({"from", "to", "subject", "body"})
+BOOL_OPS = frozenset({"and", "or", "not", "near", "adj"})
+MIN_PREFIX_LEN = 3
+WORD_RE = re.compile(r"^[0-9A-Za-zÄÖÜäöüß_-]+$")
+
+
+def expand_prefix_query(user_query: str) -> str:
+    """Append '*' to plain words (and from/to/subject/body values) with >= 3 chars
+    so Xapian performs true incremental prefix matching (incl. German compounds).
+    Leaves quoted phrases, operators, regexes, dates, tags, and explicit wildcards intact.
+    """
+    tokens = re.findall(r'"[^"]*"|\S+', user_query)
+    out: list[str] = []
+    for tok in tokens:
+        if tok.startswith('"') or "*" in tok or "/" in tok:
+            out.append(tok)
+            continue
+
+        # Peel off surrounding parentheses and leading negation '-'
+        lead = ""
+        trail = ""
+        core = tok
+        while core.startswith(("(", "-")):
+            lead += core[0]
+            core = core[1:]
+        while core.endswith(")"):
+            trail = ")" + trail
+            core = core[:-1]
+
+        if not core or core.lower() in BOOL_OPS:
+            out.append(tok)
+            continue
+
+        if ":" in core:
+            field, val = core.split(":", 1)
+            if (
+                field.lower() in PREFIX_FIELDS
+                and len(val) >= MIN_PREFIX_LEN
+                and WORD_RE.match(val)
+            ):
+                out.append(f"{lead}{field}:{val}*{trail}")
+            else:
+                out.append(tok)
+        elif len(core) >= MIN_PREFIX_LEN and WORD_RE.match(core):
+            out.append(f"{lead}{core}*{trail}")
+        else:
+            out.append(tok)
+
+    return " ".join(out)
+
+
 def build_query(scope: str, user_query: str) -> str:
     _, base = SCOPES.get(scope, SCOPES["personal"])
     q = user_query.strip()
     if not q:
         return base
-    return f"{base} and ({q})"
+    return f"{base} and ({expand_prefix_query(q)})"
 
 
 def display_width(text: str) -> int:

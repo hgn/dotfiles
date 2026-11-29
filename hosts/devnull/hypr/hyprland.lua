@@ -89,7 +89,7 @@ hl.config({
         rounding       = 10,
         rounding_power = 2.6,
         active_opacity   = 1.0,
-        inactive_opacity = 0.88,
+        inactive_opacity = 0.78,
 
         shadow = {
             enabled        = true,
@@ -189,8 +189,8 @@ local BASE = {
     general = { gaps_in = 5, gaps_out = 10, border_size = 2,
                 col = { active_border = "rgba(7aa2f7ff)", inactive_border = "rgba(41486866)" } },
     decoration = {
-        rounding = 10, active_opacity = 1.0, inactive_opacity = 0.88,
-        dim_inactive = true, dim_strength = 0.2,
+        rounding = 10, active_opacity = 1.0, inactive_opacity = 0.78,
+        dim_inactive = false,
         shadow = { enabled = true, range = 16, render_power = 3, sharp = false, offset = { 0, 6 },
                    color = "rgba(000000cc)", color_inactive = "rgba(00000066)" },
         glow   = { enabled = false, range = 12, render_power = 3, color = NONE, color_inactive = NONE },
@@ -207,7 +207,7 @@ local THEMES = {
         general = { border_size = 2,
                     col = { active_border = grad({ "rgba(7aa2f7cc)", "rgba(bb9af7cc)" }, 90),
                             inactive_border = "rgba(2a2e4299)" } },
-        decoration = { rounding = 10, dim_strength = 0.35 },
+        decoration = { rounding = 10 },
     } },
     aurora = { calm = true, cfg = {
         general = { border_size = 2,
@@ -437,13 +437,17 @@ hl.bind("XF86AudioPrev",  hl.dsp.exec_cmd("playerctl previous"),   { locked = tr
 ---- WINDOWS AND LAYERS --------
 --------------------------------
 hl.window_rule({ name = "suppress-maximize", match = { class = ".*" }, suppress_event = "maximize" })
+-- Keep transparent inactive windows/terminals crisp (no blur mush, less iGPU work);
+-- dropterm and Quickshell layers keep their glass blur.
+hl.window_rule({ name = "no-window-blur", match = { class = ".*" }, no_blur = true })
 
 hl.window_rule({
-    name  = "dropterm",
-    match = { class = "^dropterm$" },
-    float = true,
-    size  = "monitor_w*0.6 monitor_h*0.5",
-    move  = "monitor_w*0.2 70",
+    name    = "dropterm",
+    match   = { class = "^dropterm$" },
+    float   = true,
+    no_blur = false,
+    size    = "monitor_w*0.6 monitor_h*0.5",
+    move    = "monitor_w*0.2 70",
 })
 
 hl.window_rule({

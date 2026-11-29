@@ -161,10 +161,12 @@ hl.animation({ leaf = "specialWorkspaceOut", enabled = true, speed = 7, bezier =
 -----------------------------------
 ---- PER-WORKSPACE LAYOUTS --------
 -----------------------------------
--- workspace 3: reserve permanent left/right side margins for Quickshell SideRails
+-- workspaces 1..3: reserve permanent left/right side margins for Quickshell SideRails
 -- (instead of toggling layer exclusiveZone, which would SIGWINCH/redraw every
--- terminal on WS 3 and reset its idle timer on every workspace switch).
-hl.workspace_rule({ workspace = "3", gaps_out = { top = 10, right = 246, bottom = 10, left = 246 } })
+-- terminal and reset its idle timer on every workspace switch).
+for _, ws_id in ipairs({ "1", "2", "3" }) do
+    hl.workspace_rule({ workspace = ws_id, gaps_out = { top = 10, right = 246, bottom = 10, left = 246 } })
+end
 -- workspace 4: monocle, every window fills the screen and they are stacked;
 -- ALT+Tab / ALT+SHIFT+Tab flips through them. All others stay "scrolling".
 hl.workspace_rule({ workspace = "4", layout = "monocle" })
@@ -212,6 +214,7 @@ local THEMES = {
         general = { border_size = 2,
                     col = { active_border = grad({ "rgba(7aa2f7cc)", "rgba(bb9af7cc)" }, 90),
                             inactive_border = "rgba(2a2e4299)" } },
+        scrolling = { column_width = 1.0 },
         decoration = { rounding = 10 },
     } },
     aurora = { calm = true, cfg = {
@@ -219,8 +222,6 @@ local THEMES = {
                     col = { active_border = grad({ "rgba(9ece6aff)", "rgba(73dacaff)", "rgba(7aa2f7ff)",
                                                    "rgba(bb9af7ff)", "rgba(9ece6aff)" }, 0),
                             inactive_border = "rgba(1f3a3a88)" } },
-        -- Workspace 3 hosts the experimental left/right SideRails, so the center
-        -- column fills 100 % of the space cleanly between both rails.
         scrolling = { column_width = 1.0 },
         decoration = { rounding = 12 },
     } },
@@ -228,6 +229,7 @@ local THEMES = {
         general = { border_size = 2,
                     col = { active_border = grad({ "rgba(ff7edbff)", "rgba(bb9af7ff)", "rgba(36f9f6ff)" }, 45),
                             inactive_border = "rgba(41486866)" } },
+        scrolling = { column_width = 1.0 },
         decoration = { rounding = 10 },
     } },
     glut = { still = true, cfg = {

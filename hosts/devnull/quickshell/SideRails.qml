@@ -4,7 +4,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Hyprland
 
-// Minimalist left & right neighbour window rails for Workspace 3 (Aurora).
+// Minimalist left & right neighbour window rails for Workspaces 1..3.
 // Each card shows only:
 //   1. Visual activity bar on top (full green while live, decays over time)
 //   2. Window thumbnail:
@@ -19,12 +19,12 @@ import Quickshell.Hyprland
 Scope {
     id: rails
 
-    readonly property int targetWorkspace: 3
+    readonly property var targetWorkspaces: [1, 2, 3]
     readonly property int railWidth: 236
     readonly property string cacheDir: "/tmp/qs-siderails"
     readonly property int activeWs: Hyprland.focusedMonitor && Hyprland.focusedMonitor.activeWorkspace
                                     ? Hyprland.focusedMonitor.activeWorkspace.id : 1
-    readonly property bool onTargetWs: activeWs === targetWorkspace
+    readonly property bool onTargetWs: targetWorkspaces.indexOf(activeWs) !== -1
 
     property var leftAddrs: []
     property var rightAddrs: []
@@ -103,7 +103,7 @@ Scope {
         if (!pollProc.running) pollProc.running = true
     }
 
-    onOnTargetWsChanged: {
+    onActiveWsChanged: {
         if (onTargetWs) {
             Hyprland.refreshToplevels()
             toplevelRev++
@@ -140,7 +140,7 @@ Scope {
 
     Process {
         id: pollProc
-        command: [Store.home + "/.local/bin/wm-term-status", String(rails.targetWorkspace)]
+        command: [Store.home + "/.local/bin/wm-term-status", String(rails.activeWs)]
         stdout: StdioCollector {
             onStreamFinished: {
                 try {

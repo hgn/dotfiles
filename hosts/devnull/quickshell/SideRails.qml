@@ -4,16 +4,16 @@ import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Hyprland
 
-// Left & right neighbour window rails for Workspace 3 (Aurora).
-// Always visible on Workspace 3 (236 px opaque rails per side so off-screen
-// scrolling columns never bleed through); hidden with exclusiveZone = 0 on all
-// other workspaces.
-//
-// Flicker-free architecture:
-//   - Repeater models hold stable window address lists (leftAddrs / rightAddrs)
-//     that only change when windows open, close, or focus changes.
-//   - 2-second polling updates `metaByAddr` in place without recreating any
-//     WindowCard or ScreencopyView.
+// Minimalist left & right neighbour window rails for Workspace 3 (Aurora).
+// Each card shows only:
+//   1. Clean static window thumbnail (ScreencopyView, live: false -> ~0 % iGPU)
+//   2. App / foreground process name (+ tiny idle age on the right)
+//   3. Visual activity bar underneath:
+//        - Full bright green while output is actively changing
+//        - Smoothly shrinks over time as the screen stays still:
+//            * warm gold  = non-shell process waiting / standing still
+//            * cool cyan  = shell prompt idle / finished
+//            * dim purple = non-terminal app
 Scope {
     id: rails
 
@@ -26,7 +26,6 @@ Scope {
     property var leftAddrs: []
     property var rightAddrs: []
     property var metaByAddr: ({})
-    property string activeAddr: ""
 
     function normAddr(a) {
         if (!a) return ""
@@ -50,6 +49,25 @@ Scope {
             if (tl && normAddr(tl.address) === want) return tl.wayland
         }
         return null
+    }
+
+    // Logarithmic decay from 1.0 (active now) down to 0.08 (idle >= 1h)
+    function activityFill(item) {
+        if (!item || !item.isTerm) return 0.14
+        if (item.state === "running") return 1.0
+        const s = Math.max(1, item.idleSec || 0)
+        // log10(5s)~0.7 -> ~0.88, 60s -> ~0.58, 5m -> ~0.39, 30m -> ~0.18, 1h+ -> 0.08
+        const f = 1.0 - (Math.log(s) / Math.log(3600)) * 0.90
+        return Math.max(0.08, Math.min(0.92, f))
+    }
+
+    function displayName(item) {
+        if (!item) return ""
+        if (item.isTerm) return item.fgProc || "terminal"
+        const cls = item.class || ""
+        if (!cls) return item.title || ""
+        const base = cls.includes(".") ? cls.split(".").pop() : cls
+        return base.charAt(0).toUpperCase() + base.slice(1)
     }
 
     function refreshNow() {
@@ -110,9 +128,7 @@ Scope {
                         nextMeta[right[i].address] = right[i]
                     }
 
-                    // Update metadata in place first so existing cards never flicker
                     rails.metaByAddr = nextMeta
-                    rails.activeAddr = j.activeAddr || ""
                     if (!rails.sameList(rails.leftAddrs, nextLeft)) rails.leftAddrs = nextLeft
                     if (!rails.sameList(rails.rightAddrs, nextRight)) rails.rightAddrs = nextRight
                 } catch (e) {}
@@ -128,43 +144,39 @@ Scope {
         onTriggered: rails.refreshNow()
     }
 
-    // Reusable window card keyed by stable window address (zero rebuild on poll)
     component WindowCard: Rectangle {
         id: card
         required property string addr
         readonly property var item: rails.metaByAddr[addr] || ({
             address: addr, class: "", title: "", isTerm: false,
-            state: "app", fgProc: "", cwdShort: "", idleSec: 0, idleText: "", label: ""
+            state: "app", fgProc: "", idleSec: 0, idleText: ""
         })
 
         width: rails.railWidth - 20
-        height: 184
+        height: 164
         radius: 10
 
         readonly property string st: item.state || "app"
-        readonly property color stColor: st === "running" ? Theme.green
-                                       : st === "waiting" ? Theme.yellow
-                                       : st === "idle"    ? Theme.cyan
-                                       : Theme.purple
+        readonly property color barColor: st === "running" ? Theme.green
+                                        : st === "waiting" ? Theme.yellow
+                                        : st === "idle"    ? Theme.cyan
+                                        : Theme.dim
+        readonly property real fillRatio: rails.activityFill(item)
         readonly property var wlHandle: rails.waylandFor(addr)
 
         color: mouse.containsMouse
-            ? Qt.rgba(0.15, 0.13, 0.25, 1.0)
-            : Qt.rgba(0.085, 0.080, 0.140, 1.0)
+            ? Qt.rgba(0.145, 0.125, 0.245, 1.0)
+            : Qt.rgba(0.082, 0.078, 0.132, 1.0)
         border.width: 1
         border.color: mouse.containsMouse
-            ? Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.78)
-            : st === "waiting"
-              ? Qt.rgba(Theme.yellow.r, Theme.yellow.g, Theme.yellow.b, 0.48)
-              : st === "running"
-                ? Qt.rgba(Theme.green.r, Theme.green.g, Theme.green.b, 0.48)
-                : Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.22)
+            ? Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.75)
+            : st === "running"
+              ? Qt.rgba(Theme.green.r, Theme.green.g, Theme.green.b, 0.45)
+              : Qt.rgba(1, 1, 1, 0.08)
 
         Behavior on color { ColorAnimation { duration: 130 } }
-        Behavior on border.color { ColorAnimation { duration: 150 } }
+        Behavior on border.color { ColorAnimation { duration: 180 } }
 
-        // Capture a static frame once on mount, when output stops (running -> waiting/idle),
-        // on hover, and on a gentle low-frequency fallback timer (never destroys the view).
         property string prevState: ""
         onStChanged: {
             if (prevState === "running" && (st === "waiting" || st === "idle")) {
@@ -172,9 +184,7 @@ Scope {
             }
             prevState = st
         }
-        onWlHandleChanged: {
-            if (wlHandle) snapDelay.restart()
-        }
+        onWlHandleChanged: if (wlHandle) snapDelay.restart()
         Component.onCompleted: {
             prevState = st
             if (wlHandle) snapDelay.restart()
@@ -197,15 +207,15 @@ Scope {
             anchors.margins: 8
             spacing: 7
 
-            // Thumbnail viewport (static ScreencopyView, clipped cleanly)
+            // 1. Clean mini-window thumbnail (no overlaid badges)
             Rectangle {
                 width: parent.width
-                height: 112
+                height: 114
                 radius: 7
                 clip: true
                 color: "#090910"
                 border.width: 1
-                border.color: Qt.rgba(1, 1, 1, 0.07)
+                border.color: Qt.rgba(1, 1, 1, 0.06)
 
                 ScreencopyView {
                     id: shot
@@ -215,88 +225,60 @@ Scope {
                     paintCursor: false
                 }
 
-                // Fallback placeholder only before first frame has been captured
-                Column {
+                Icon {
                     anchors.centerIn: parent
-                    spacing: 4
                     visible: !shot.hasContent
-                    Icon {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        code: card.item.isTerm ? 0xF018D : 0xF05AF
-                        size: 26
-                        color: Theme.dim
-                    }
-                    Txt {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: card.item.fgProc || card.item.class
-                        size: 12
-                        color: Theme.dim
-                    }
-                }
-
-                // State badge in top-right corner of thumbnail
-                Rectangle {
-                    anchors.top: parent.top
-                    anchors.right: parent.right
-                    anchors.margins: 5
-                    radius: 5
-                    height: 20
-                    width: badgeRow.implicitWidth + 10
-                    color: Qt.rgba(0.05, 0.045, 0.095, 0.90)
-                    border.width: 1
-                    border.color: Qt.rgba(card.stColor.r, card.stColor.g, card.stColor.b, 0.55)
-
-                    Row {
-                        id: badgeRow
-                        anchors.centerIn: parent
-                        spacing: 4
-                        Rectangle {
-                            width: 7
-                            height: 7
-                            radius: 3.5
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: card.stColor
-                        }
-                        Txt {
-                            size: 11
-                            font.weight: Font.DemiBold
-                            color: card.stColor
-                            text: card.st === "running" ? "läuft"
-                                : card.st === "waiting" ? ("steht " + card.item.idleText)
-                                : card.st === "idle"    ? ("fertig " + card.item.idleText)
-                                : "App"
-                        }
-                    }
+                    code: card.item.isTerm ? 0xF018D : 0xF05AF
+                    size: 24
+                    color: Theme.dim
                 }
             }
 
-            // Process & idle duration
-            Row {
+            // 2. App / process name (+ subtle idle duration on the right)
+            Item {
                 width: parent.width
-                spacing: 6
+                height: 16
+
                 Txt {
-                    text: card.item.isTerm ? (card.item.fgProc || "shell") : (card.item.class || "App")
+                    anchors.left: parent.left
+                    anchors.right: ageTxt.visible ? ageTxt.left : parent.right
+                    anchors.rightMargin: ageTxt.visible ? 6 : 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: rails.displayName(card.item)
                     size: 13
                     font.weight: Font.DemiBold
                     color: Theme.fgBright
                     elide: Text.ElideRight
-                    width: Math.min(implicitWidth, parent.width - (idleLbl.visible ? idleLbl.implicitWidth + 8 : 0))
                 }
+
                 Txt {
-                    id: idleLbl
+                    id: ageTxt
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
                     visible: card.item.isTerm && card.item.idleText !== ""
-                    text: "· " + (card.st === "running" ? "aktiv" : card.item.idleText)
-                    size: 12
-                    color: card.stColor
+                    text: card.st === "running" ? "●" : card.item.idleText
+                    size: 11
+                    color: card.barColor
                 }
             }
 
-            Txt {
+            // 3. Visual activity bar (full bright green when live, decays as it stays still)
+            Rectangle {
                 width: parent.width
-                text: card.item.label || card.item.title || ""
-                size: 12
-                color: Qt.rgba(0.75, 0.79, 0.96, 0.74)
-                elide: Text.ElideRight
+                height: 5
+                radius: 2.5
+                color: Qt.rgba(1, 1, 1, 0.08)
+
+                Rectangle {
+                    height: parent.height
+                    radius: parent.radius
+                    width: Math.max(8, parent.width * card.fillRatio)
+                    color: card.barColor
+                    opacity: card.st === "running" ? 1.0 : (card.st === "waiting" ? 0.88 : 0.65)
+
+                    Behavior on width { NumberAnimation { duration: 400; easing.type: Easing.OutCubic } }
+                    Behavior on color { ColorAnimation { duration: 300 } }
+                }
             }
         }
 
@@ -314,171 +296,74 @@ Scope {
         }
     }
 
-    // Left rail (solid opaque backdrop cleanly separated from main window)
-    Variants {
-        model: Quickshell.screens
+    component RailWindow: PanelWindow {
+        id: railWin
+        required property var modelData
+        required property bool isLeft
+        required property var addrs
 
-        PanelWindow {
-            required property var modelData
-            screen: modelData
-            visible: rails.onTargetWs
+        screen: modelData
+        visible: rails.onTargetWs
 
-            anchors { left: true; top: true; bottom: true }
-            margins.top: Theme.barHeight
-            implicitWidth: rails.railWidth
-            exclusiveZone: rails.onTargetWs ? rails.railWidth : 0
-            color: "#0d0d16"
-            WlrLayershell.namespace: "qs-siderails"
-            WlrLayershell.layer: WlrLayer.Top
-            WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        anchors {
+            left: railWin.isLeft
+            right: !railWin.isLeft
+            top: true
+            bottom: true
+        }
+        margins.top: Theme.barHeight
+        implicitWidth: rails.railWidth
+        exclusiveZone: rails.onTargetWs ? rails.railWidth : 0
+        color: "#0d0d16"
+        WlrLayershell.namespace: "qs-siderails"
+        WlrLayershell.layer: WlrLayer.Top
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
-            // Crisp right-edge separator towards center window
-            Rectangle {
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                anchors.right: parent.right
-                width: 1
-                color: Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.24)
-            }
+        // Crisp 1px separator towards the center window
+        Rectangle {
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.right: railWin.isLeft ? parent.right : undefined
+            anchors.left: !railWin.isLeft ? parent.left : undefined
+            width: 1
+            color: Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.20)
+        }
+
+        Flickable {
+            anchors.fill: parent
+            anchors.margins: 10
+            contentHeight: cardCol.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
 
             Column {
-                anchors.fill: parent
-                anchors.margins: 10
+                id: cardCol
+                width: parent.width
                 spacing: 10
-
-                Row {
-                    width: parent.width
-                    spacing: 6
-                    leftPadding: 2
-                    Txt {
-                        text: "◀  LINKS"
-                        size: 12
-                        font.weight: Font.DemiBold
-                        font.letterSpacing: 1.2
-                        color: rails.leftAddrs.length > 0 ? Theme.purple : Theme.dim
-                    }
-                    Txt {
-                        visible: rails.leftAddrs.length > 0
-                        text: "(" + rails.leftAddrs.length + ")"
-                        size: 12
-                        color: Theme.dim
+                Repeater {
+                    model: railWin.addrs
+                    delegate: WindowCard {
+                        required property string modelData
+                        addr: modelData
                     }
                 }
-
-                Flickable {
-                    width: parent.width
-                    height: parent.height - 28
-                    contentHeight: leftCol.implicitHeight
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-
-                    Column {
-                        id: leftCol
-                        width: parent.width
-                        spacing: 10
-                        Repeater {
-                            model: rails.leftAddrs
-                            delegate: WindowCard {
-                                required property string modelData
-                                addr: modelData
-                            }
-                        }
-                    }
-                }
-            }
-
-            Txt {
-                anchors.centerIn: parent
-                visible: rails.leftAddrs.length === 0
-                text: "keine Fenster\nlinks"
-                horizontalAlignment: Text.AlignHCenter
-                size: 12
-                color: Qt.rgba(0.45, 0.49, 0.66, 0.45)
             }
         }
     }
 
-    // Right rail (solid opaque backdrop cleanly separated from main window)
     Variants {
         model: Quickshell.screens
+        RailWindow {
+            isLeft: true
+            addrs: rails.leftAddrs
+        }
+    }
 
-        PanelWindow {
-            required property var modelData
-            screen: modelData
-            visible: rails.onTargetWs
-
-            anchors { right: true; top: true; bottom: true }
-            margins.top: Theme.barHeight
-            implicitWidth: rails.railWidth
-            exclusiveZone: rails.onTargetWs ? rails.railWidth : 0
-            color: "#0d0d16"
-            WlrLayershell.namespace: "qs-siderails"
-            WlrLayershell.layer: WlrLayer.Top
-            WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-
-            // Crisp left-edge separator towards center window
-            Rectangle {
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                anchors.left: parent.left
-                width: 1
-                color: Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.24)
-            }
-
-            Column {
-                anchors.fill: parent
-                anchors.margins: 10
-                spacing: 10
-
-                Row {
-                    width: parent.width
-                    spacing: 6
-                    leftPadding: 2
-                    Txt {
-                        text: "RECHTS  ▶"
-                        size: 12
-                        font.weight: Font.DemiBold
-                        font.letterSpacing: 1.2
-                        color: rails.rightAddrs.length > 0 ? Theme.purple : Theme.dim
-                    }
-                    Txt {
-                        visible: rails.rightAddrs.length > 0
-                        text: "(" + rails.rightAddrs.length + ")"
-                        size: 12
-                        color: Theme.dim
-                    }
-                }
-
-                Flickable {
-                    width: parent.width
-                    height: parent.height - 28
-                    contentHeight: rightCol.implicitHeight
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-
-                    Column {
-                        id: rightCol
-                        width: parent.width
-                        spacing: 10
-                        Repeater {
-                            model: rails.rightAddrs
-                            delegate: WindowCard {
-                                required property string modelData
-                                addr: modelData
-                            }
-                        }
-                    }
-                }
-            }
-
-            Txt {
-                anchors.centerIn: parent
-                visible: rails.rightAddrs.length === 0
-                text: "keine Fenster\nrechts"
-                horizontalAlignment: Text.AlignHCenter
-                size: 12
-                color: Qt.rgba(0.45, 0.49, 0.66, 0.45)
-            }
+    Variants {
+        model: Quickshell.screens
+        RailWindow {
+            isLeft: false
+            addrs: rails.rightAddrs
         }
     }
 }

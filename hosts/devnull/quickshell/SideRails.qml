@@ -26,6 +26,7 @@ Scope {
     property var leftAddrs: []
     property var rightAddrs: []
     property var metaByAddr: ({})
+    property int toplevelRev: 0
 
     function normAddr(a) {
         if (!a) return ""
@@ -40,13 +41,15 @@ Scope {
         return true
     }
 
-    function waylandFor(addr) {
+    // Return the HyprlandToplevel object (not .wayland directly) so each card
+    // binds reactively to `hyprTl.wayland` as soon as Wayland mapping arrives.
+    function hyprFor(addr, _rev) {
         const want = normAddr(addr)
         if (!want) return null
         const list = Hyprland.toplevels.values
         for (let i = 0; i < list.length; i++) {
             const tl = list[i]
-            if (tl && normAddr(tl.address) === want) return tl.wayland
+            if (tl && normAddr(tl.address) === want) return tl
         }
         return null
     }
@@ -78,6 +81,7 @@ Scope {
     onOnTargetWsChanged: {
         if (onTargetWs) {
             Hyprland.refreshToplevels()
+            toplevelRev++
             refreshNow()
         }
     }
@@ -87,6 +91,7 @@ Scope {
         function onActiveToplevelChanged() {
             if (rails.onTargetWs) {
                 Hyprland.refreshToplevels()
+                rails.toplevelRev++
                 quickRefresh.restart()
             }
         }
@@ -95,6 +100,8 @@ Scope {
             const n = ev.name
             if (n === "openwindow" || n === "closewindow" || n === "movewindow"
                 || n === "activewindow" || n === "windowtitlev2" || n === "workspace") {
+                Hyprland.refreshToplevels()
+                rails.toplevelRev++
                 quickRefresh.restart()
             }
         }
@@ -162,7 +169,9 @@ Scope {
                                         : st === "idle"    ? Theme.cyan
                                         : Theme.dim
         readonly property real fillRatio: rails.activityFill(item)
-        readonly property var wlHandle: rails.waylandFor(addr)
+        readonly property var hyprTl: rails.hyprFor(addr, rails.toplevelRev)
+        readonly property var wlHandle: hyprTl ? hyprTl.wayland : null
+        property bool rearming: false
 
         color: mouse.containsMouse
             ? Qt.rgba(0.145, 0.125, 0.245, 1.0)
@@ -177,6 +186,23 @@ Scope {
         Behavior on color { ColorAnimation { duration: 130 } }
         Behavior on border.color { ColorAnimation { duration: 180 } }
 
+        function requestSnap() {
+            if (!card.wlHandle || card.rearming) return
+            if (shot.hasContent) {
+                shot.captureFrame()
+            } else {
+                // Re-arm captureSource if an earlier screencopy attempt failed
+                card.rearming = true
+                rearmDone.restart()
+            }
+        }
+
+        Timer {
+            id: rearmDone
+            interval: 80
+            onTriggered: card.rearming = false
+        }
+
         property string prevState: ""
         onStChanged: {
             if (prevState === "running" && (st === "waiting" || st === "idle")) {
@@ -184,22 +210,26 @@ Scope {
             }
             prevState = st
         }
-        onWlHandleChanged: if (wlHandle) snapDelay.restart()
-        Component.onCompleted: {
-            prevState = st
-            if (wlHandle) snapDelay.restart()
-        }
+        Component.onCompleted: prevState = st
 
         Timer {
             id: snapDelay
-            interval: 160
-            onTriggered: if (shot.captureSource) shot.captureFrame()
+            interval: 200
+            onTriggered: card.requestSnap()
         }
+        // Retry quickly while no frame has arrived yet; once captured, refresh gently
         Timer {
-            interval: card.st === "running" ? 4000 : 20000
-            running: rails.onTargetWs && card.wlHandle !== null
+            interval: !shot.hasContent ? 2000 : (card.st === "running" ? 4000 : 20000)
+            running: rails.onTargetWs && (card.wlHandle !== null || !shot.hasContent)
             repeat: true
-            onTriggered: if (shot.captureSource) shot.captureFrame()
+            onTriggered: {
+                if (!card.wlHandle) {
+                    Hyprland.refreshToplevels()
+                    rails.toplevelRev++
+                } else {
+                    card.requestSnap()
+                }
+            }
         }
 
         Column {
@@ -207,7 +237,7 @@ Scope {
             anchors.margins: 8
             spacing: 7
 
-            // 1. Clean mini-window thumbnail (no overlaid badges)
+            // 1. Clean mini-window thumbnail (live only until first frame arrives -> ~0 % GPU)
             Rectangle {
                 width: parent.width
                 height: 114
@@ -220,8 +250,8 @@ Scope {
                 ScreencopyView {
                     id: shot
                     anchors.fill: parent
-                    captureSource: card.wlHandle
-                    live: false
+                    captureSource: card.rearming ? null : card.wlHandle
+                    live: !hasContent
                     paintCursor: false
                 }
 
@@ -287,7 +317,7 @@ Scope {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onEntered: if (shot.captureSource) shot.captureFrame()
+            onEntered: card.requestSnap()
             onClicked: {
                 if (card.addr) {
                     Hyprland.dispatch("hl.dsp.focus({ window = \"address:" + card.addr + "\" })")

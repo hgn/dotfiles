@@ -149,8 +149,10 @@ Scope {
                     const right = j.right || []
 
                     const nextMeta = {}
+                    // Reverse left so index 0 (top card) is ALWAYS the immediate next
+                    // neighbour (ALT+Left), symmetric with right (ALT+Right).
                     const nextLeft = []
-                    for (let i = 0; i < left.length; i++) {
+                    for (let i = left.length - 1; i >= 0; i--) {
                         nextLeft.push(left[i].address)
                         nextMeta[left[i].address] = left[i]
                     }
@@ -180,6 +182,9 @@ Scope {
     component WindowCard: Rectangle {
         id: card
         required property string addr
+        required property int stepIndex
+        required property bool isLeft
+        readonly property bool isNext: stepIndex === 1
         readonly property var item: rails.metaByAddr[addr] || ({
             address: addr, class: "", title: "", isTerm: false, onScreen: false,
             state: "app", fgProc: "", idleSec: 0, idleText: ""
@@ -200,17 +205,29 @@ Scope {
         readonly property var wlHandle: (isOnScreen && hyprTl) ? hyprTl.wayland : null
         property bool rearming: false
 
-        color: mouse.containsMouse
-            ? Qt.rgba(0.145, 0.125, 0.245, 1.0)
-            : Qt.rgba(0.082, 0.078, 0.132, 1.0)
-        border.width: 1
-        border.color: mouse.containsMouse
-            ? Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.75)
-            : st === "running"
-              ? Qt.rgba(Theme.green.r, Theme.green.g, Theme.green.b, 0.45)
-              : Qt.rgba(1, 1, 1, 0.08)
+        // Depth staging: immediate neighbour (#1) at full clarity, further cards step back gently
+        opacity: mouse.containsMouse ? 1.0
+               : isNext ? 1.0
+               : stepIndex === 2 ? 0.80
+               : stepIndex === 3 ? 0.68
+               : 0.58
 
-        Behavior on color { ColorAnimation { duration: 130 } }
+        color: mouse.containsMouse
+            ? Qt.rgba(0.155, 0.135, 0.260, 1.0)
+            : isNext
+              ? Qt.rgba(0.105, 0.098, 0.170, 1.0)
+              : Qt.rgba(0.075, 0.072, 0.120, 1.0)
+        border.width: isNext ? 1.5 : 1
+        border.color: mouse.containsMouse
+            ? Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.85)
+            : isNext
+              ? Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.72)
+              : st === "running"
+                ? Qt.rgba(Theme.green.r, Theme.green.g, Theme.green.b, 0.36)
+                : Qt.rgba(1, 1, 1, 0.07)
+
+        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        Behavior on color { ColorAnimation { duration: 150 } }
         Behavior on border.color { ColorAnimation { duration: 180 } }
 
         function saveSnapshot() {
@@ -337,6 +354,35 @@ Scope {
                     code: card.item.isTerm ? 0xF018D : 0xF05AF
                     size: 24
                     color: Theme.dim
+                }
+
+                // Subtle step distance badge on the inner corner facing the main window
+                Rectangle {
+                    anchors.top: parent.top
+                    anchors.right: card.isLeft ? parent.right : undefined
+                    anchors.left: !card.isLeft ? parent.left : undefined
+                    anchors.margins: 5
+                    height: 22
+                    width: stepTxt.implicitWidth + 12
+                    radius: 6
+                    color: card.isNext
+                        ? Qt.rgba(0.11, 0.09, 0.20, 0.92)
+                        : Qt.rgba(0.05, 0.05, 0.09, 0.78)
+                    border.width: 1
+                    border.color: card.isNext
+                        ? Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.75)
+                        : Qt.rgba(1, 1, 1, 0.10)
+
+                    Txt {
+                        id: stepTxt
+                        anchors.centerIn: parent
+                        size: 12
+                        font.weight: card.isNext ? Font.Bold : Font.Medium
+                        color: card.isNext ? Theme.purple : Qt.rgba(0.75, 0.79, 0.96, 0.72)
+                        text: card.isNext
+                            ? (card.isLeft ? "◀ 1" : "1 ▶")
+                            : String(card.stepIndex)
+                    }
                 }
             }
 
@@ -498,7 +544,10 @@ Scope {
                     model: railWin.addrs
                     delegate: WindowCard {
                         required property string modelData
+                        required property int index
                         addr: modelData
+                        stepIndex: index + 1
+                        isLeft: railWin.isLeft
                     }
                 }
             }

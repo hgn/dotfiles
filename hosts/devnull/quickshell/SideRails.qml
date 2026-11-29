@@ -443,7 +443,10 @@ Scope {
             top: true
             bottom: true
         }
-        margins.top: Theme.barHeight
+        // Bar.qml already reserves exclusiveZone = Theme.barHeight (50 px), so
+        // margins.top = 0 aligns the first card's top (50 + 10 = 60 px) pixel-exact
+        // with the main window's outer border (y = 60 px).
+        margins.top: 0
         implicitWidth: rails.railWidth
         // Permanent side margins are reserved per-workspace via Hyprland's
         // workspace_rule (gaps_out on WS 1..3), so toggling visible never changes

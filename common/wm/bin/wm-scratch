@@ -1,15 +1,25 @@
 #!/usr/bin/env bash
-# Open a fresh temporary scratch file in /tmp/scratch/ with gnome-text-editor.
+# Focus existing gnome-text-editor window if open, otherwise launch it with
+# today's scratch file in /tmp/scratch/YYYY-MM-DD.txt.
 set -euo pipefail
+
+if command -v hyprctl >/dev/null 2>&1; then
+    addr=$(hyprctl clients -j 2>/dev/null | python3 -c '
+import json, sys
+for c in json.load(sys.stdin):
+    if c.get("class") == "org.gnome.TextEditor" and c.get("mapped"):
+        print(c.get("address", ""))
+        break
+' 2>/dev/null || true)
+    if [[ -n "$addr" ]]; then
+        hyprctl dispatch "hl.dsp.focus({ window = \"address:${addr}\" })" >/dev/null
+        exit 0
+    fi
+fi
 
 dir="/tmp/scratch"
 mkdir -p "$dir"
-
-base="$dir/$(date +%F_%H%M)"
-file="${base}.txt"
-if [[ -e "$file" ]]; then
-    file="${base}_$(date +%S).txt"
-fi
+file="$dir/$(date +%F).txt"
 touch "$file"
 
-exec gnome-text-editor --standalone "$file"
+exec gnome-text-editor "$file"

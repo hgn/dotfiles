@@ -390,6 +390,17 @@ hl.bind("SUPER + Super_L", hl.dsp.exec_cmd(launcher), { release = true })
 hl.bind("SUPER + D",       hl.dsp.exec_cmd(launcher))
 hl.bind("SUPER + E",       hl.dsp.exec_cmd("nautilus"))
 hl.bind("SUPER + T",       hl.dsp.exec_cmd(wm .. "wm-scratch"))
+-- SUPER+B: focus existing Firefox or launch it once on workspace 4
+hl.bind("SUPER + B", function()
+    for _, w in ipairs(hl.get_windows()) do
+        if w.class == "firefox-esr" or w.class == "firefox" or w.class == "org.mozilla.firefox" then
+            hl.dispatch(hl.dsp.focus({ window = "address:" .. w.address }))
+            return
+        end
+    end
+    hl.dispatch(hl.dsp.focus({ workspace = 4 }))
+    hl.exec_cmd("firefox", { workspace = "4" })
+end)
 
 for i = 1, 9 do
     hl.bind("ALT + " .. i,         hl.dsp.focus({ workspace = i }))
@@ -478,6 +489,12 @@ hl.window_rule({
     match  = { title = "^(Open File|Open Folder|Save As|Datei öffnen|Speichern unter|Bild öffnen)(.*)$" },
     float  = true,
     center = true,
+})
+
+hl.window_rule({
+    name      = "firefox-ws4",
+    match     = { class = "^(firefox|firefox-esr|org\\.mozilla\\.firefox)$" },
+    workspace = "4",
 })
 
 hl.window_rule({

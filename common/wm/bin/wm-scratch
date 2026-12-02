@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Open a fresh temporary scratch file in /tmp/scratch/ with gnome-text-editor.
+set -euo pipefail
+
+dir="/tmp/scratch"
+mkdir -p "$dir"
+
+base="$dir/$(date +%F_%H%M)"
+file="${base}.txt"
+if [[ -e "$file" ]]; then
+    file="${base}_$(date +%S).txt"
+fi
+touch "$file"
+
+exec gnome-text-editor --standalone "$file"

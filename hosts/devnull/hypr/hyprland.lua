@@ -388,7 +388,8 @@ end)
 -- combos keep working), or SUPER+D
 hl.bind("SUPER + Super_L", hl.dsp.exec_cmd(launcher), { release = true })
 hl.bind("SUPER + D",       hl.dsp.exec_cmd(launcher))
-hl.bind("SUPER + E",      hl.dsp.exec_cmd("nautilus"))
+hl.bind("SUPER + E",       hl.dsp.exec_cmd("nautilus"))
+hl.bind("SUPER + T",       hl.dsp.exec_cmd(wm .. "wm-scratch"))
 
 for i = 1, 9 do
     hl.bind("ALT + " .. i,         hl.dsp.focus({ workspace = i }))

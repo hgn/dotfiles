@@ -14,6 +14,7 @@ link hosts/devnull/gtk-3.0/settings.ini "$HOME/.config/gtk-3.0/settings.ini"
 link hosts/devnull/gtk-4.0/settings.ini "$HOME/.config/gtk-4.0/settings.ini"
 link hosts/devnull/gtk-4.0/gtk.css      "$HOME/.config/gtk-4.0/gtk.css"
 link hosts/devnull/mimeapps.list        "$HOME/.config/mimeapps.list"
+link hosts/devnull/applications/firefox-esr.desktop "$HOME/.local/share/applications/firefox-esr.desktop"
 
 # Host-specific helper scripts
 link hosts/devnull/bin/audio-output     "$HOME/.local/bin/audio-output"

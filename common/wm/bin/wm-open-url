@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Open URLs in Firefox and immediately focus its window (switching to WS 4 on devnull).
+set -euo pipefail
+
+browser="/usr/lib/firefox-esr/firefox-esr"
+[[ -x "$browser" ]] || browser="$(command -v firefox)"
+
+"$browser" "$@" >/dev/null 2>&1 &
+
+if command -v hyprctl >/dev/null 2>&1; then
+    # Hide drop-down terminal if open so Firefox isn't covered by special:term
+    if hyprctl monitors -j 2>/dev/null | grep -q '"special:term"'; then
+        hyprctl dispatch 'hl.dsp.workspace.toggle_special("term")' >/dev/null 2>&1 || true
+    fi
+    addr=$(hyprctl clients -j 2>/dev/null | python3 -c '
+import json, sys
+for c in json.load(sys.stdin):
+    if c.get("class") in ("firefox-esr", "firefox", "org.mozilla.firefox") and c.get("mapped"):
+        print(c.get("address", ""))
+        break
+' 2>/dev/null || true)
+    if [[ -n "$addr" ]]; then
+        hyprctl dispatch "hl.dsp.focus({ window = \"address:${addr}\" })" >/dev/null 2>&1 || true
+    else
+        hyprctl dispatch "hl.dsp.focus({ workspace = 4 })" >/dev/null 2>&1 || true
+    fi
+fi

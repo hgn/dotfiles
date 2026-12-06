@@ -19,6 +19,9 @@ link hosts/devnull/mimeapps.list        "$HOME/.config/mimeapps.list"
 link hosts/devnull/bin/audio-output     "$HOME/.local/bin/audio-output"
 link hosts/devnull/bin/wm-term-status   "$HOME/.local/bin/wm-term-status"
 
+# Logitech MX Master 3S rules (Solaar)
+link hosts/devnull/solaar/rules.yaml    "$HOME/.config/solaar/rules.yaml"
+
 # Background email-sync timer & IMAP IDLE push listener (desktop)
 link hosts/devnull/systemd/user/email-sync.service   "$HOME/.config/systemd/user/email-sync.service"
 link hosts/devnull/systemd/user/email-sync.timer     "$HOME/.config/systemd/user/email-sync.timer"

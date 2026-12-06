@@ -41,6 +41,7 @@ hl.on("hyprland.start", function()
     -- Quickshell (~/.config/quickshell) is bar, island and notification
     -- server in one; to go back: "waybar" and "mako" instead of "qs"
     hl.exec_cmd("qs")
+    hl.exec_cmd("solaar --window=hide")
     hl.exec_cmd("hypridle")
     hl.exec_cmd("/usr/libexec/hyprpolkitagent")
     -- clipboard history (text & images) -> SUPER+C opens fuzzel picker
@@ -320,7 +321,8 @@ hl.config({
         repeat_delay = 500,
         repeat_rate  = 33,
         follow_mouse = 2,
-        sensitivity  = 0.5,
+        -- MX Master 3S runs at native 2000 DPI in hardware via Solaar -> 0.0 avoids software scaling
+        sensitivity  = 0.0,
     },
 })
 

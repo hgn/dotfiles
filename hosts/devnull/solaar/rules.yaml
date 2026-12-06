@@ -1,0 +1,26 @@
+%YAML 1.3
+---
+# Daumen-Gestentaste: kurzer Klick -> Quickshell-Launcher (SUPER + D)
+- MouseGesture: [Mouse Gesture Button]
+- Execute: [qs, ipc, call, shell, launcher]
+...
+---
+# Daumen-Gestentaste halten + nach links ziehen -> Fenster links auf dem Band
+- MouseGesture: [Mouse Gesture Button, Mouse Left]
+- Execute: [hyprctl, dispatch, 'hl.dsp.focus({ direction = "left" })']
+...
+---
+# Daumen-Gestentaste halten + nach rechts ziehen -> Fenster rechts auf dem Band
+- MouseGesture: [Mouse Gesture Button, Mouse Right]
+- Execute: [hyprctl, dispatch, 'hl.dsp.focus({ direction = "right" })']
+...
+---
+# Daumenrad vorwärts -> Fenster links auf dem Scrolling-Band
+- Test: [thumb_wheel_up, 35]
+- Execute: [hyprctl, dispatch, 'hl.dsp.focus({ direction = "left" })']
+...
+---
+# Daumenrad rückwärts -> Fenster rechts auf dem Scrolling-Band
+- Test: [thumb_wheel_down, 35]
+- Execute: [hyprctl, dispatch, 'hl.dsp.focus({ direction = "right" })']
+...

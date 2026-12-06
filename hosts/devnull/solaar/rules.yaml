@@ -15,12 +15,12 @@
 - Execute: [hyprctl, dispatch, 'hl.dsp.focus({ direction = "right" })']
 ...
 ---
-# Daumenrad vorwärts -> Fenster links auf dem Scrolling-Band
+# Daumenrad vorwärts -> Fenster rechts auf dem Scrolling-Band
 - Test: [thumb_wheel_up, 35]
-- Execute: [hyprctl, dispatch, 'hl.dsp.focus({ direction = "left" })']
+- Execute: [hyprctl, dispatch, 'hl.dsp.focus({ direction = "right" })']
 ...
 ---
-# Daumenrad rückwärts -> Fenster rechts auf dem Scrolling-Band
+# Daumenrad rückwärts -> Fenster links auf dem Scrolling-Band
 - Test: [thumb_wheel_down, 35]
-- Execute: [hyprctl, dispatch, 'hl.dsp.focus({ direction = "right" })']
+- Execute: [hyprctl, dispatch, 'hl.dsp.focus({ direction = "left" })']
 ...

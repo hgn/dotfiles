@@ -30,7 +30,7 @@ Singleton {
     readonly property int barHeight:      40
     readonly property int barMarginTop:   0
     readonly property int barMarginX:     12
-    readonly property int barFlare:       6
+    readonly property int barFlare:       0
     readonly property int radius:         10
     readonly property int chipRadius:     5
     readonly property int cardRadius:     8

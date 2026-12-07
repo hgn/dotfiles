@@ -74,24 +74,6 @@ Item {
             Behavior on borderColor { ColorAnimation { duration: 160 } }
         }
 
-        // Subtle 2px top accent strip visible when enlarged
-        Rectangle {
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.leftMargin: Theme.barFlare + 1
-            anchors.right: parent.right
-            anchors.rightMargin: Theme.barFlare + 1
-            height: 2
-            opacity: root.expanded ? 0.9 : 0
-            Behavior on opacity { NumberAnimation { duration: 160 } }
-            gradient: Gradient {
-                orientation: Gradient.Horizontal
-                GradientStop { position: 0.0; color: Theme.blue }
-                GradientStop { position: 0.5; color: Theme.purple }
-                GradientStop { position: 1.0; color: Theme.cyan }
-            }
-        }
-
         HoverHandler {
             id: hover
             onHoveredChanged: {

@@ -35,21 +35,28 @@ Shape {
 
         if (dockLeft) {
             d += `M 0 ${yB}`
-        } else {
+        } else if (fL > 0) {
             d += `M 0 ${s} L ${s} ${s}`
-            if (fL > 0) d += ` A ${fL} ${fL} 0 0 1 ${xL} ${fL + s}`
+            d += ` A ${fL} ${fL} 0 0 1 ${xL} ${fL + s}`
             d += ` L ${xL} ${yB - rL}`
+            if (rL > 0) d += ` A ${rL} ${rL} 0 0 0 ${xL + rL} ${yB}`
+        } else {
+            d += `M ${xL} 0 L ${xL} ${yB - rL}`
             if (rL > 0) d += ` A ${rL} ${rL} 0 0 0 ${xL + rL} ${yB}`
         }
 
         if (dockRight) {
             d += ` L ${w} ${yB}`
-        } else {
+        } else if (fR > 0) {
             d += ` L ${xR - rR} ${yB}`
             if (rR > 0) d += ` A ${rR} ${rR} 0 0 0 ${xR} ${yB - rR}`
             d += ` L ${xR} ${fR + s}`
-            if (fR > 0) d += ` A ${fR} ${fR} 0 0 1 ${w - s} ${s}`
+            d += ` A ${fR} ${fR} 0 0 1 ${w - s} ${s}`
             d += ` L ${w} ${s}`
+        } else {
+            d += ` L ${xR - rR} ${yB}`
+            if (rR > 0) d += ` A ${rR} ${rR} 0 0 0 ${xR} ${yB - rR}`
+            d += ` L ${xR} 0`
         }
         return d
     }

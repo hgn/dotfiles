@@ -53,7 +53,7 @@ LazyLoader {
             anchors.bottom: parent.bottom
             anchors.right: parent.right
             width: parent.width
-            spacing: -2
+            spacing: 10
 
             move: Transition {
                 NumberAnimation { properties: "y"; duration: 260; easing.type: Easing.OutCubic }
@@ -85,7 +85,7 @@ LazyLoader {
                     readonly property real remainingMs: Store.notifTick >= 0 ? modelData.remainingMs : modelData.totalMs
                     readonly property real progress: Math.max(0, Math.min(1, remainingMs / Math.max(1, modelData.totalMs)))
 
-                    readonly property real dockFlare: 9
+                    readonly property real dockFlare: 0
                     readonly property real bodyPadV: 15
                     readonly property real innerH: contentRow.implicitHeight + bodyPadV * 2
 
@@ -117,18 +117,28 @@ LazyLoader {
                         readonly property string contourSvg: {
                             if (w < 30 || h < 2 * f + 8) return ""
                             const rr = Math.min(r, (h - 2 * f) / 2)
-                            return `M ${w - s} 0`
-                                 + ` A ${f} ${f} 0 0 1 ${w - f - s} ${f}`
-                                 + ` L ${rr + s} ${f}`
-                                 + ` A ${rr} ${rr} 0 0 0 ${s} ${f + rr}`
-                                 + ` L ${s} ${h - f - rr}`
-                                 + ` A ${rr} ${rr} 0 0 0 ${rr + s} ${h - f}`
-                                 + ` L ${w - f - s} ${h - f}`
-                                 + ` A ${f} ${f} 0 0 1 ${w - s} ${h}`
+                            if (f > 0) {
+                                return `M ${w - s} 0`
+                                     + ` A ${f} ${f} 0 0 1 ${w - f - s} ${f}`
+                                     + ` L ${rr + s} ${f}`
+                                     + ` A ${rr} ${rr} 0 0 0 ${s} ${f + rr}`
+                                     + ` L ${s} ${h - f - rr}`
+                                     + ` A ${rr} ${rr} 0 0 0 ${rr + s} ${h - f}`
+                                     + ` L ${w - f - s} ${h - f}`
+                                     + ` A ${f} ${f} 0 0 1 ${w - s} ${h}`
+                            }
+                            return `M ${w} ${s}`
+                                 + ` L ${rr + s} ${s}`
+                                 + ` A ${rr} ${rr} 0 0 0 ${s} ${rr + s}`
+                                 + ` L ${s} ${h - rr - s}`
+                                 + ` A ${rr} ${rr} 0 0 0 ${rr + s} ${h - s}`
+                                 + ` L ${w} ${h - s}`
                         }
                         readonly property string fillSvg: {
                             if (contourSvg === "") return ""
-                            return `M ${w} 0 L` + contourSvg.substring(1) + ` L ${w} ${h} Z`
+                            if (f > 0) return `M ${w} 0 L` + contourSvg.substring(1) + ` L ${w} ${h} Z`
+                            const rr = Math.min(r, h / 2)
+                            return `M ${w} 0 L ${rr} 0 A ${rr} ${rr} 0 0 0 0 ${rr} L 0 ${h - rr} A ${rr} ${rr} 0 0 0 ${rr} ${h} L ${w} ${h} Z`
                         }
 
                         ShapePath {

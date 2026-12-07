@@ -138,6 +138,19 @@ Singleton {
     // ---- power profile --------------------------------------------------------
     property string powerProfile: "balanced"
 
+    Process {
+        id: powerProfileProc
+        command: ["powerprofilesctl", "get"]
+        running: true
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const pp = text.trim()
+                if (pp !== "") store.powerProfile = pp
+            }
+        }
+    }
+    Timer { id: powerProfileSyncTimer; interval: 800; onTriggered: powerProfileProc.running = true }
+
     function powerProfileIcon(p) {
         if (p === "performance") return 0xF04C5
         if (p === "power-saver") return 0xF0F86
@@ -163,6 +176,7 @@ Singleton {
         const next = order[(order.indexOf(powerProfile) + 1) % order.length]
         powerProfile = next
         run("powerprofilesctl set " + next)
+        powerProfileSyncTimer.restart()
         pushToast(
             "power-profile",
             "Energieprofil",
@@ -207,7 +221,7 @@ Singleton {
         stdout: StdioCollector { onStreamFinished: store.parseStats(text) }
     }
     Timer {
-        interval: 3000; running: true; repeat: true; triggeredOnStart: true
+        interval: 5000; running: true; repeat: true; triggeredOnStart: true
         onTriggered: statProc.running = true
     }
 
@@ -301,21 +315,22 @@ Singleton {
     Process {
         id: netProc
         command: ["sh", "-c",
-            "nmcli -t -f NAME connection show --active 2>/dev/null | grep -qxF fritz-wg && echo 'VPN 1' || echo 'VPN 0'; " +
-            "devline=$(nmcli -t -f TYPE,STATE,CONNECTION,DEVICE dev 2>/dev/null | awk -F: '$2==\"connected\" && ($1==\"wifi\" || $1==\"ethernet\") {print $1 \"|\" $3 \"|\" $4; exit}'); " +
+            "active=$(nmcli -t -f NAME,TYPE,DEVICE connection show --active 2>/dev/null); " +
+            "printf '%s\\n' \"$active\" | awk -F: '$1==\"fritz-wg\" {f=1} END{print \"VPN \" (f+0)}'; " +
+            "devline=$(printf '%s\\n' \"$active\" | awk -F: '$2==\"802-11-wireless\"{print \"wifi|\"$1\"|\"$3; exit} $2==\"802-3-ethernet\"{print \"ethernet|\"$1\"|\"$3; exit}'); " +
             "iface=${devline##*|}; " +
             "echo \"NET ${devline:-offline||}\"; " +
             "ip=$([ -n \"$iface\" ] && ip -4 -br addr show dev \"$iface\" 2>/dev/null | awk '{print $3}' | cut -d/ -f1); " +
             "echo \"IP ${ip}\"; " +
-            "sig=$(nmcli -t -f ACTIVE,SIGNAL dev wifi list --rescan no 2>/dev/null | awk -F: '$1==\"yes\" {print $2; exit}'); " +
-            "echo \"SIG ${sig:-0}\"; " +
-            "pp=$(powerprofilesctl get 2>/dev/null); " +
-            "[ -n \"$pp\" ] && echo \"PP $pp\""
+            "if [ \"${devline%%|*}\" = \"wifi\" ]; then " +
+            "  sig=$(nmcli -t -f ACTIVE,SIGNAL dev wifi list --rescan no 2>/dev/null | awk -F: '$1==\"yes\" {print $2; exit}'); " +
+            "  echo \"SIG ${sig:-0}\"; " +
+            "else echo 'SIG 0'; fi"
         ]
         stdout: StdioCollector { onStreamFinished: store.parseNet(text) }
     }
     Timer {
-        interval: 5000; running: true; repeat: true; triggeredOnStart: true
+        interval: 20000; running: true; repeat: true; triggeredOnStart: true
         onTriggered: netProc.running = true
     }
 

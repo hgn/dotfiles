@@ -13,6 +13,7 @@ link hosts/ic1101/gtk-3.0/settings.ini  "$HOME/.config/gtk-3.0/settings.ini"
 link hosts/ic1101/gtk-4.0/settings.ini  "$HOME/.config/gtk-4.0/settings.ini"
 link hosts/ic1101/gtk-4.0/gtk.css       "$HOME/.config/gtk-4.0/gtk.css"
 link hosts/ic1101/mimeapps.list         "$HOME/.config/mimeapps.list"
+link hosts/ic1101/applications/firefox-esr.desktop "$HOME/.local/share/applications/firefox-esr.desktop"
 
 # Background email-sync timer & IMAP IDLE push listener (goimapnotify)
 link hosts/ic1101/systemd/user/email-sync.service   "$HOME/.config/systemd/user/email-sync.service"

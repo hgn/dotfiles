@@ -158,7 +158,7 @@ hl.animation({ leaf = "borderangle",   enabled = true, speed = 30,  bezier = "fl
 hl.animation({ leaf = "fade",          enabled = true, speed = 4,   bezier = "fluent" })
 hl.animation({ leaf = "layersIn",      enabled = true, speed = 4,   bezier = "overshot", style = "popin 90%" })
 hl.animation({ leaf = "layersOut",     enabled = true, speed = 2.5, bezier = "fluent",  style = "fade" })
-hl.animation({ leaf = "workspaces",    enabled = true, speed = 5,   bezier = "overshot", style = "slidefade 15%" })
+hl.animation({ leaf = "workspaces",    enabled = true, speed = 4.0, bezier = "easeInOut", style = "fade" })
 -- drop-down terminal: drops in from the top, slides fully back up when hidden
 hl.animation({ leaf = "specialWorkspaceIn",  enabled = true, speed = 5, bezier = "overshot", style = "slidefadevert -40%" })
 hl.animation({ leaf = "specialWorkspaceOut", enabled = true, speed = 7, bezier = "easeInOut", style = "slidefadevert -100%" })
@@ -248,21 +248,23 @@ local THEMES = {
         general = { gaps_in = 0, gaps_out = 0 },
         decoration = { rounding = 0, inactive_opacity = 1.0, shadow = { enabled = false } },
     } },
-    -- 6 phosphor: green VT terminal, square, green frame and glow
+    -- 6 phosphor: green VT terminal, square, green frame and glow, hard & instant (no wobble/animations)
     -- (no CRT screen_shader: switching it from a keybind froze the keyboard
     --  and crashed Hyprland 0.57 on 2026-11-19)
-    phosphor = { term = "phosphor", hide_bar = true, calm = true, cfg = {
+    phosphor = { term = "phosphor", hide_bar = true, still = true, cfg = {
         general = { border_size = 2, col = { active_border = "rgba(33ff66ff)", inactive_border = "rgba(1a5c2aff)" } },
         decoration = { rounding = 0, inactive_opacity = 1.0,
                        shadow = { enabled = false },
-                       glow = { enabled = true, range = 12, color = "rgba(33ff6650)" } },
+                       glow = { enabled = true, range = 12, color = "rgba(33ff6650)" },
+                       wobble = { enabled = false } },
     } },
     -- 5 glass: scrolling, no bar, edge to edge, no borders, fully opaque,
-    -- standard alacritty colors (wm.toml) without transparency
-    glass = { term = nil, term_opts = "-o window.opacity=1.0", calm = true, hide_bar = true, cfg = {
+    -- standard alacritty colors (wm.toml) without transparency, hard & instant (no wobble/animations)
+    glass = { term = nil, term_opts = "-o window.opacity=1.0", still = true, hide_bar = true, cfg = {
         general = { gaps_in = 0, gaps_out = 0, border_size = 0 },
         decoration = { rounding = 0, active_opacity = 1.0, inactive_opacity = 1.0,
                        shadow = { enabled = false },
+                       wobble = { enabled = false },
                        -- plain kawase blur; "acrylic" is a lens with a 48px bulged edge
                        -- that visibly pulls the content inwards
                        blur = { variant = 0, size = 10, passes = 4, vibrancy = 0.45 } },
@@ -303,12 +305,25 @@ local function apply_theme(manage_bar)
     if t == CURRENT_THEME then return end
     CURRENT_THEME = t
     hl.config(merge(BASE, t.cfg))
-    -- calm themes: windows glide without the springy overshoot
-    if t.calm then
+    -- motion: still themes (WS 5/6) are completely hard & instant, calm themes
+    -- glide without springy overshoot, the rest spring. Window animations are
+    -- global, so every branch sets all of them.
+    local still = t.still == true
+    hl.animation({ leaf = "windowsOut",  enabled = not still, speed = 3,  bezier = "fluent", style = "popin 80%" })
+    hl.animation({ leaf = "fade",        enabled = not still, speed = 4,  bezier = "fluent" })
+    hl.animation({ leaf = "border",      enabled = not still, speed = 8,  bezier = "fluent" })
+    hl.animation({ leaf = "borderangle", enabled = not still, speed = 30, bezier = "fluent" })
+    if still then
+        hl.animation({ leaf = "windows",     enabled = false })
+        hl.animation({ leaf = "windowsIn",   enabled = false })
+        hl.animation({ leaf = "windowsMove", enabled = false })
+    elseif t.calm then
         hl.animation({ leaf = "windows",     enabled = true, speed = 4, bezier = "fluent" })
+        hl.animation({ leaf = "windowsIn",   enabled = true, speed = 4, bezier = "fluent", style = "popin 95%" })
         hl.animation({ leaf = "windowsMove", enabled = true, speed = 4, bezier = "fluent" })
     else
         hl.animation({ leaf = "windows",     enabled = true, speed = 5, spring = "bouncy" })
+        hl.animation({ leaf = "windowsIn",   enabled = true, speed = 5, spring = "bouncy", style = "popin 80%" })
         hl.animation({ leaf = "windowsMove", enabled = true, speed = 5, spring = "bouncy" })
     end
     -- themes with hide_bar hide the top bar via Quickshell IPC while keeping
@@ -454,6 +469,18 @@ hl.bind("SUPER + C",       hl.dsp.exec_cmd("cliphist list | fuzzel --dmenu --pro
 hl.bind("SUPER + Escape",  hl.dsp.exec_cmd(wm .. "wm-power"))
 hl.bind("SUPER + W",       hl.dsp.exec_cmd(wm .. "wm-wifi"))
 hl.bind("SUPER + E",       hl.dsp.exec_cmd("nautilus"))
+hl.bind("SUPER + T",       hl.dsp.exec_cmd(wm .. "wm-scratch"))
+-- SUPER+B: focus existing Firefox or launch it once on workspace 4
+hl.bind("SUPER + B", function()
+    for _, w in ipairs(hl.get_windows()) do
+        if w.class == "firefox-esr" or w.class == "firefox" or w.class == "org.mozilla.firefox" then
+            hl.dispatch(hl.dsp.focus({ window = "address:" .. w.address }))
+            return
+        end
+    end
+    hl.dispatch(hl.dsp.focus({ workspace = 4 }))
+    hl.exec_cmd("firefox", { workspace = "4" })
+end)
 hl.bind("SUPER + N",       hl.dsp.exec_cmd("qs ipc call shell dismiss"))
 hl.bind("SUPER + SHIFT + N", hl.dsp.exec_cmd("qs ipc call shell dnd"))
 hl.bind("SUPER + A",       hl.dsp.exec_cmd("qs ipc call shell mixer"))
@@ -512,6 +539,12 @@ hl.window_rule({
     match = { title = "^(Open File|Open Folder|Save As|Datei öffnen|Speichern unter|Bild öffnen)(.*)$" },
     float = true,
     center = true,
+})
+
+hl.window_rule({
+    name      = "firefox-ws4",
+    match     = { class = "^(firefox|firefox-esr|org\\.mozilla\\.firefox)$" },
+    workspace = "4",
 })
 
 hl.window_rule({

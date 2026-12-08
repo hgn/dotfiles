@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Report active microphone and webcam usage as JSON for Quickshell privacy pills.
+
+Checks PipeWire (`pw-dump`) for running Stream/Input/Audio (ignoring monitor/sink
+captures) and running Video/Source or Stream/Input/Video nodes, plus a direct
+V4L2 fallback scanning /proc/*/fd for open /dev/video* devices (ignoring
+wireplumber/pipewire itself).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+IGNORE_V4L2_PROCS = frozenset({"pipewire", "wireplumber", "pipewire-pulse", "xdg-desktop-por"})
+
+
+def check_pipewire() -> tuple[list[str], list[str]]:
+    mic_apps: list[str] = []
+    cam_apps: list[str] = []
+    try:
+        raw = subprocess.check_output(["pw-dump"], text=True, stderr=subprocess.DEVNULL, timeout=2)
+        objs = json.loads(raw)
+    except Exception:
+        return mic_apps, cam_apps
+
+    for obj in objs:
+        info = obj.get("info")
+        if not isinstance(info, dict):
+            continue
+        if info.get("state") != "running":
+            continue
+        props = info.get("props") or {}
+        mc = props.get("media.class", "")
+        # Ignore desktop-audio loopback / monitor captures (e.g. cava, OBS desktop audio)
+        if str(props.get("stream.capture.sink", "")).lower() == "true":
+            continue
+        app = (
+            props.get("application.name")
+            or props.get("node.nick")
+            or props.get("node.description")
+            or props.get("node.name")
+            or "App"
+        )
+        if mc == "Stream/Input/Audio":
+            if app not in mic_apps:
+                mic_apps.append(app)
+        elif mc in ("Stream/Input/Video", "Video/Source"):
+            if app not in cam_apps:
+                cam_apps.append(app)
+    return mic_apps, cam_apps
+
+
+def check_v4l2_direct() -> list[str]:
+    """Detect processes holding /dev/video* directly (bypassing PipeWire)."""
+    apps: list[str] = []
+    uid = os.getuid()
+    try:
+        for entry in os.scandir("/proc"):
+            if not entry.name.isdigit():
+                continue
+            try:
+                if entry.stat().st_uid != uid:
+                    continue
+                comm = Path(f"/proc/{entry.name}/comm").read_text(encoding="utf-8", errors="ignore").strip()
+                if comm in IGNORE_V4L2_PROCS:
+                    continue
+                fd_dir = f"/proc/{entry.name}/fd"
+                for fd in os.scandir(fd_dir):
+                    try:
+                        target = os.readlink(fd.path)
+                        if target.startswith("/dev/video"):
+                            if comm not in apps:
+                                apps.append(comm)
+                            break
+                    except OSError:
+                        continue
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return apps
+
+
+def main() -> int:
+    mic_apps, cam_apps = check_pipewire()
+    for a in check_v4l2_direct():
+        if a not in cam_apps:
+            cam_apps.append(a)
+    print(json.dumps({
+        "mic": len(mic_apps) > 0,
+        "cam": len(cam_apps) > 0,
+        "micApps": mic_apps,
+        "camApps": cam_apps,
+    }))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

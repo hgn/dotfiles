@@ -135,6 +135,31 @@ Singleton {
         onTriggered: netInfoProc.running = true
     }
 
+    // ---- privacy indicators (active mic / webcam via PipeWire + V4L2) ---------
+    property bool micActive: false
+    property bool camActive: false
+    property var micApps: []
+    property var camApps: []
+    Process {
+        id: privacyProc
+        command: [store.home + "/.local/share/wm/bin/wm-privacy"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const j = JSON.parse(text)
+                    store.micActive = !!j.mic
+                    store.camActive = !!j.cam
+                    store.micApps = j.micApps || []
+                    store.camApps = j.camApps || []
+                } catch (e) {}
+            }
+        }
+    }
+    Timer {
+        interval: 2000; running: true; repeat: true; triggeredOnStart: true
+        onTriggered: if (!privacyProc.running) privacyProc.running = true
+    }
+
     // ---- unread mail count (IMAP INBOX, fallback notmuch) ---------------------
     property int mailUnread: 0
     Process {

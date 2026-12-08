@@ -21,15 +21,18 @@ Item {
     }
     readonly property bool hovered: hover.hovered
     property bool osd: false
+    readonly property bool privacyActive: Store.micActive || Store.camActive
+    readonly property int privacyExtraW: (Store.micActive && Store.camActive) ? 76
+                                       : privacyActive ? 44 : 0
 
     readonly property string mode: hovered ? (player ? "media" : "info")
         : osd ? "volume"
         : player ? "compact" : "idle"
 
     readonly property var sizes: ({
-        idle:    [190, 48],
-        compact: [380, 48],
-        info:    [580, 178],
+        idle:    [190 + privacyExtraW, 48],
+        compact: [380 + privacyExtraW, 48],
+        info:    [580, privacyActive ? 214 : 178],
         media:   [620, 172],
         volume:  [460, 64]
     })
@@ -72,6 +75,8 @@ Item {
             radius: cornerRadius
             fillColor: island.mode === "idle" || island.mode === "compact" ? Theme.glass : Theme.island
             borderColor: Store.launcherOpen ? Theme.purple
+                       : Store.camActive ? Qt.rgba(Theme.green.r, Theme.green.g, Theme.green.b, 0.72)
+                       : Store.micActive ? Qt.rgba(Theme.red.r, Theme.red.g, Theme.red.b, 0.72)
                        : Store.dnd ? Qt.rgba(0.88, 0.69, 0.41, 0.55)
                        : Theme.border
             Behavior on fillColor   { ColorAnimation { duration: 180 } }
@@ -118,6 +123,28 @@ Item {
                     text: Qt.formatDateTime(clock.date, "HH:mm")
                     color: "white"; size: 20; font.weight: Font.Bold; font.letterSpacing: 1
                 }
+                // Live privacy pills (cam = green, mic = coral-red)
+                Row {
+                    visible: island.privacyActive
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 6
+                    Rectangle {
+                        visible: Store.camActive
+                        width: 26; height: 24; radius: 7
+                        color: Qt.rgba(Theme.green.r, Theme.green.g, Theme.green.b, 0.22)
+                        border.width: 1
+                        border.color: Qt.rgba(Theme.green.r, Theme.green.g, Theme.green.b, 0.65)
+                        Icon { anchors.centerIn: parent; code: 0xF0567; size: 15; color: Theme.green }
+                    }
+                    Rectangle {
+                        visible: Store.micActive
+                        width: 26; height: 24; radius: 7
+                        color: Qt.rgba(Theme.red.r, Theme.red.g, Theme.red.b, 0.22)
+                        border.width: 1
+                        border.color: Qt.rgba(Theme.red.r, Theme.red.g, Theme.red.b, 0.65)
+                        Icon { anchors.centerIn: parent; code: 0xF036C; size: 15; color: Theme.red }
+                    }
+                }
             }
         }
 
@@ -137,10 +164,34 @@ Item {
                     asynchronous: true
                 }
             }
-            Txt {
+            Row {
                 anchors.centerIn: parent
-                text: Qt.formatDateTime(clock.date, "HH:mm")
-                color: "white"; size: 20; font.weight: Font.Bold; font.letterSpacing: 1
+                spacing: 10
+                Txt {
+                    text: Qt.formatDateTime(clock.date, "HH:mm")
+                    color: "white"; size: 20; font.weight: Font.Bold; font.letterSpacing: 1
+                }
+                Row {
+                    visible: island.privacyActive
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 6
+                    Rectangle {
+                        visible: Store.camActive
+                        width: 26; height: 24; radius: 7
+                        color: Qt.rgba(Theme.green.r, Theme.green.g, Theme.green.b, 0.22)
+                        border.width: 1
+                        border.color: Qt.rgba(Theme.green.r, Theme.green.g, Theme.green.b, 0.65)
+                        Icon { anchors.centerIn: parent; code: 0xF0567; size: 15; color: Theme.green }
+                    }
+                    Rectangle {
+                        visible: Store.micActive
+                        width: 26; height: 24; radius: 7
+                        color: Qt.rgba(Theme.red.r, Theme.red.g, Theme.red.b, 0.22)
+                        border.width: 1
+                        border.color: Qt.rgba(Theme.red.r, Theme.red.g, Theme.red.b, 0.65)
+                        Icon { anchors.centerIn: parent; code: 0xF036C; size: 15; color: Theme.red }
+                    }
+                }
             }
             Row {
                 id: eq
@@ -199,6 +250,30 @@ Item {
                     }
                     Txt { text: Store.weather; color: Theme.cyan; size: 22; visible: Store.weather !== "" }
                     Icon { code: 0xF009B; size: 21; color: Theme.yellow; visible: Store.dnd }
+                }
+                // Hover detail: show which apps are actively using camera / mic
+                Row {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    visible: island.privacyActive
+                    spacing: 16
+                    Row {
+                        visible: Store.camActive
+                        spacing: 6
+                        Icon { code: 0xF0567; size: 18; color: Theme.green }
+                        Txt {
+                            text: "Kamera" + (Store.camApps.length > 0 ? (": " + Store.camApps.join(", ")) : " aktiv")
+                            color: Theme.green; size: 16; font.weight: Font.DemiBold
+                        }
+                    }
+                    Row {
+                        visible: Store.micActive
+                        spacing: 6
+                        Icon { code: 0xF036C; size: 18; color: Theme.red }
+                        Txt {
+                            text: "Mikrofon" + (Store.micApps.length > 0 ? (": " + Store.micApps.join(", ")) : " aktiv")
+                            color: Theme.red; size: 16; font.weight: Font.DemiBold
+                        }
+                    }
                 }
             }
         }

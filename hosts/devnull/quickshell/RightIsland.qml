@@ -2,7 +2,6 @@ import QtQuick
 import Quickshell
 import Quickshell.Widgets
 import Quickshell.Networking
-import Quickshell.Bluetooth
 import Quickshell.Services.SystemTray
 
 DockedIsland {
@@ -48,18 +47,20 @@ DockedIsland {
 
     Divider {}
 
-    // System tray
+    // System tray (filter out Solaar — MX Master 3S runs silently in background)
     Row {
         anchors.verticalCenter: parent.verticalCenter
         spacing: 2
-        visible: trayRep.count > 0
+        readonly property var visibleItems: SystemTray.items.values.filter(i => i.id !== "indicator-solaar")
+        visible: visibleItems.length > 0
         Repeater {
             id: trayRep
-            model: SystemTray.items
+            model: parent.visibleItems
             Chip {
                 id: trayChip
                 required property var modelData
                 padX: 7
+                tooltip: trayChip.modelData.tooltipTitle || trayChip.modelData.title || ""
                 IconImage {
                     implicitSize: 20
                     source: trayChip.modelData.icon
@@ -114,30 +115,6 @@ DockedIsland {
             : "Netzwerk: offline\nKlick: Netzwerk-Einstellungen"
         Icon { code: netChip.online ? 0xF0200 : 0xF0319; color: netChip.online ? Theme.cyan : Theme.red }
         onClicked: Store.run("nm-connection-editor")
-    }
-
-    // Bluetooth
-    Chip {
-        id: btChip
-        padX: 9
-        readonly property var adapter: Bluetooth.defaultAdapter
-        readonly property bool on: adapter !== null && adapter.enabled
-        readonly property var connectedDevs: Bluetooth.devices.values.filter(d => d.connected)
-        readonly property int connected: connectedDevs.length
-        tooltip: !on
-            ? "Bluetooth aus\nLinksklick: einschalten · Rechtsklick: Manager"
-            : connected > 0
-              ? ("Bluetooth verbunden (" + connected + ")\n" + connectedDevs.map(d => d.name || d.address).join(", ") + "\nLinksklick: aus · Rechtsklick: Manager")
-              : "Bluetooth aktiv (keine Geräte)\nLinksklick: aus · Rechtsklick: Manager"
-        Icon {
-            code: !btChip.on ? 0xF00B2 : btChip.connected > 0 ? 0xF00B1 : 0xF00AF
-            color: btChip.on ? Theme.blue : Theme.dim
-        }
-        Txt { text: String(btChip.connected); visible: btChip.connected > 0; color: Theme.blue }
-        onClicked: m => {
-            if (m.button === Qt.RightButton) Store.run("blueman-manager")
-            else if (adapter) adapter.enabled = !adapter.enabled
-        }
     }
 
     // Volume: click opens mixer, scroll ±2 %, middle click mutes

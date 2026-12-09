@@ -45,82 +45,192 @@ DockedIsland {
 
     // Workspaces: all 6 rooms always visible with fixed width (no jitter on switch).
     // Active = bright amethyst rounded badge with dark bold digit;
-    // inactive = dark rounded badges with dimmed digit (slightly brighter when occupied).
+    // underneath each number: up to 5 dots showing open apps (in left-to-right order),
+    // with the active window highlighted as a bright cyan pill.
     Item {
         id: ws
         readonly property var list: Hyprland.workspaces.values
         readonly property int active: Hyprland.focusedMonitor && Hyprland.focusedMonitor.activeWorkspace
                                       ? Hyprland.focusedMonitor.activeWorkspace.id : 1
         readonly property int count: Math.max(6, active, ...list.map(w => w.id).filter(i => i > 0 && i < 11))
+        readonly property string activeAddr: Hyprland.activeToplevel && Hyprland.activeToplevel.address
+                                             ? String(Hyprland.activeToplevel.address).toLowerCase() : ""
+        property int tlRev: 0
+
+        function sortedToplevels(info, _rev) {
+            if (!info || !info.toplevels) return []
+            const arr = []
+            const vals = info.toplevels.values
+            for (let i = 0; i < vals.length; i++) {
+                const t = vals[i]
+                if (t) arr.push(t)
+            }
+            arr.sort((a, b) => {
+                const ax = (a.lastIpcObject && a.lastIpcObject.at) ? a.lastIpcObject.at[0] : 0
+                const bx = (b.lastIpcObject && b.lastIpcObject.at) ? b.lastIpcObject.at[0] : 0
+                if (ax !== bx) return ax - bx
+                const ay = (a.lastIpcObject && a.lastIpcObject.at) ? a.lastIpcObject.at[1] : 0
+                const by = (b.lastIpcObject && b.lastIpcObject.at) ? b.lastIpcObject.at[1] : 0
+                if (ay !== by) return ay - by
+                return String(a.address || "").localeCompare(String(b.address || ""))
+            })
+            return arr
+        }
+
+        Component.onCompleted: {
+            Hyprland.refreshToplevels()
+            tlRefreshTimer.restart()
+        }
+
+        Timer {
+            id: tlRefreshTimer
+            interval: 90
+            onTriggered: ws.tlRev++
+        }
+
+        Connections {
+            target: Hyprland
+            function onActiveToplevelChanged() {
+                Hyprland.refreshToplevels()
+                ws.tlRev++
+                tlRefreshTimer.restart()
+            }
+            function onRawEvent(ev) {
+                const n = ev.name
+                if (n === "openwindow" || n === "closewindow" || n === "movewindow"
+                    || n === "movewindowv2" || n === "activewindow" || n === "activewindowv2"
+                    || n === "workspace" || n === "fullscreen" || n === "changefloatingmode") {
+                    Hyprland.refreshToplevels()
+                    ws.tlRev++
+                    tlRefreshTimer.restart()
+                }
+            }
+        }
+
         implicitWidth: wsRow.implicitWidth + 8
-        implicitHeight: 38
+        implicitHeight: 44
         anchors.verticalCenter: parent.verticalCenter
 
         Row {
             id: wsRow
             anchors.centerIn: parent
-            spacing: 6
+            spacing: 4
 
             Repeater {
                 model: ws.count
 
-                // Outer frame with subtle rounding and fixed width
-                Rectangle {
-                    id: btn
+                Item {
+                    id: slot
                     required property int index
                     readonly property int wid: index + 1
                     readonly property bool isActive: wid === ws.active
                     readonly property var info: ws.list.find(w => w.id === wid)
-                    readonly property bool occupied: info !== undefined && info.toplevels.values.length > 0
+                    readonly property var apps: ws.sortedToplevels(info, ws.tlRev)
+                    readonly property int appCount: apps.length
+                    readonly property int dotCount: Math.min(5, appCount)
+                    readonly property int activeIdx: {
+                        if (!isActive || !ws.activeAddr || appCount === 0) return -1
+                        for (let i = 0; i < appCount; i++) {
+                            if (String(apps[i].address || "").toLowerCase() === ws.activeAddr) return i
+                        }
+                        return -1
+                    }
+                    readonly property int activeDot: {
+                        if (activeIdx < 0 || dotCount === 0) return -1
+                        if (appCount <= 5) return activeIdx
+                        return Math.round(activeIdx * 4 / (appCount - 1))
+                    }
+                    readonly property bool occupied: appCount > 0
                     readonly property bool isUrgent: info !== undefined && info.urgent
 
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 34
-                    height: 30
-                    radius: 8
-                    color: isActive ? Qt.rgba(0.05, 0.04, 0.10, 0.88)
-                         : isUrgent ? Qt.rgba(Theme.red.r, Theme.red.g, Theme.red.b, 0.25)
-                         : wsMouse.containsMouse ? Qt.rgba(0.18, 0.16, 0.28, 0.92)
-                         : occupied ? Qt.rgba(0.09, 0.08, 0.15, 0.86)
-                         : Qt.rgba(0.06, 0.055, 0.11, 0.62)
-                    border.width: 1
-                    border.color: isActive ? Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.55)
-                                : isUrgent ? Theme.red
-                                : wsMouse.containsMouse ? Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.45)
-                                : occupied ? Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.28)
-                                : Qt.rgba(1, 1, 1, 0.06)
+                    width: 42
+                    height: 44
 
-                    Behavior on color { ColorAnimation { duration: 150 } }
-                    Behavior on border.color { ColorAnimation { duration: 150 } }
-
-                    // Bright amethyst inner badge for the active workspace
+                    // Number badge
                     Rectangle {
-                        anchors.fill: parent
-                        anchors.margins: 2.5
-                        radius: 6
-                        opacity: btn.isActive ? 1 : 0
-                        visible: opacity > 0
-                        Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-                        color: "#c4a7f7"
-                        gradient: Gradient {
-                            orientation: Gradient.Horizontal
-                            GradientStop { position: 0.0; color: "#cdb4fb" }
-                            GradientStop { position: 1.0; color: Theme.purple }
+                        id: btn
+                        anchors.top: parent.top
+                        anchors.topMargin: 2
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: 38
+                        height: 27
+                        radius: 8
+                        color: slot.isActive ? Qt.rgba(0.05, 0.04, 0.10, 0.88)
+                             : slot.isUrgent ? Qt.rgba(Theme.red.r, Theme.red.g, Theme.red.b, 0.25)
+                             : wsMouse.containsMouse ? Qt.rgba(0.18, 0.16, 0.28, 0.92)
+                             : slot.occupied ? Qt.rgba(0.09, 0.08, 0.15, 0.86)
+                             : Qt.rgba(0.06, 0.055, 0.11, 0.62)
+                        border.width: 1
+                        border.color: slot.isActive ? Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.55)
+                                    : slot.isUrgent ? Theme.red
+                                    : wsMouse.containsMouse ? Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.45)
+                                    : slot.occupied ? Qt.rgba(Theme.purple.r, Theme.purple.g, Theme.purple.b, 0.28)
+                                    : Qt.rgba(1, 1, 1, 0.06)
+
+                        Behavior on color { ColorAnimation { duration: 150 } }
+                        Behavior on border.color { ColorAnimation { duration: 150 } }
+
+                        // Bright amethyst inner badge for the active workspace
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: 2.5
+                            radius: 6
+                            opacity: slot.isActive ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                            color: "#c4a7f7"
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0.0; color: "#cdb4fb" }
+                                GradientStop { position: 1.0; color: Theme.purple }
+                            }
+                        }
+
+                        Txt {
+                            anchors.centerIn: parent
+                            text: String(slot.wid)
+                            font.family: Theme.font
+                            size: slot.isActive ? 15 : 14
+                            font.weight: slot.isActive ? Font.Bold : (slot.occupied ? Font.DemiBold : Font.Medium)
+                            color: slot.isActive ? "#13111c"
+                                 : slot.isUrgent ? Theme.red
+                                 : wsMouse.containsMouse ? Theme.fgBright
+                                 : slot.occupied ? Qt.rgba(0.75, 0.79, 0.96, 0.78)
+                                 : Qt.rgba(0.45, 0.49, 0.66, 0.52)
+                            Behavior on color { ColorAnimation { duration: 150 } }
                         }
                     }
 
-                    Txt {
-                        anchors.centerIn: parent
-                        text: String(btn.wid)
-                        font.family: Theme.font
-                        size: btn.isActive ? 15 : 14
-                        font.weight: btn.isActive ? Font.Bold : (btn.occupied ? Font.SemiBold : Font.Medium)
-                        color: btn.isActive ? "#13111c"
-                             : btn.isUrgent ? Theme.red
-                             : wsMouse.containsMouse ? Theme.fgBright
-                             : btn.occupied ? Qt.rgba(0.75, 0.79, 0.96, 0.78)
-                             : Qt.rgba(0.45, 0.49, 0.66, 0.52)
-                        Behavior on color { ColorAnimation { duration: 150 } }
+                    // Per-workspace open app dots (capped at 5; active app = bright cyan pill)
+                    Row {
+                        id: dotRow
+                        anchors.top: btn.bottom
+                        anchors.topMargin: 4
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        height: 8
+                        spacing: 2
+                        visible: slot.dotCount > 0
+
+                        Repeater {
+                            model: slot.dotCount
+
+                            Rectangle {
+                                required property int index
+                                readonly property bool isCurrent: slot.isActive && index === slot.activeDot
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: isCurrent ? 11 : 6
+                                height: isCurrent ? 7 : 6
+                                radius: isCurrent ? 3.5 : 3
+                                color: isCurrent ? "#c084fc"
+                                     : slot.isActive ? "#7f87b2"
+                                     : "#9d86d4"
+
+                                Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                                Behavior on height { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                                Behavior on color { ColorAnimation { duration: 140 } }
+                            }
+                        }
                     }
 
                     MouseArea {
@@ -128,7 +238,7 @@ DockedIsland {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.dispatch("hl.dsp.focus({ workspace = " + btn.wid + " })")
+                        onClicked: root.dispatch("hl.dsp.focus({ workspace = " + slot.wid + " })")
                     }
                 }
             }
@@ -198,7 +308,7 @@ DockedIsland {
             text: activeApp.appName
             color: Theme.fgBright
             size: Theme.fontSize
-            font.weight: Font.SemiBold
+            font.weight: Font.DemiBold
             anchors.verticalCenter: parent.verticalCenter
         }
 

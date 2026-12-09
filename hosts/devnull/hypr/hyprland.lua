@@ -53,7 +53,7 @@ hl.on("hyprland.start", function()
         .. " -o background=#0a0a0e -o foreground=#a9b1d6"
         .. " -o selection_background=#283457 -o active_border_color=#3b4261")
     -- drop-down terminal lives in the special workspace "term"
-    hl.exec_cmd(terminal .. " --class dropterm -o font_size=15 -o background_opacity=0.7", { workspace = "special:term silent" })
+    hl.exec_cmd(terminal .. " --class dropterm -o font_size=15 -o background_opacity=0.82", { workspace = "special:term silent" })
 end)
 
 -----------------------
@@ -69,13 +69,14 @@ hl.config({
             inactive_border = "rgba(41486866)",
         },
         resize_on_border = true,
-        -- scrolling columns, 94 % of the 4K screen wide; a slim strip of the next one peeks in
+        -- scrolling columns: full width on workspaces 1..3; SUPER+R toggles 100% <-> 50%
         layout = "scrolling",
     },
 
     scrolling = {
         column_width = 0.94,
-        explicit_column_widths = "0.5, 0.94, 1.0",
+        explicit_column_widths = "0.5, 1.0",
+        fullscreen_on_one_column = false,
     },
 
     master = {
@@ -90,7 +91,7 @@ hl.config({
         rounding       = 10,
         rounding_power = 2.6,
         active_opacity   = 1.0,
-        inactive_opacity = 0.78,
+        inactive_opacity = 0.90,
 
         shadow = {
             enabled        = true,
@@ -162,18 +163,9 @@ hl.animation({ leaf = "specialWorkspaceOut", enabled = true, speed = 7, bezier =
 -----------------------------------
 ---- PER-WORKSPACE LAYOUTS --------
 -----------------------------------
--- workspaces 1..3: reserve permanent left/right space for transparent Quickshell SideRails.
--- In Hyprland scrolling: active_x = gaps_out + gaps_in = 123 + 124 = 247 px (11 px beside 236 px rail),
--- while neighbour edge = gaps_out - gaps_in = -1 px (completely off-screen -> zero bleed behind rails).
-for _, ws_id in ipairs({ "1", "2", "3" }) do
-    hl.workspace_rule({
-        workspace = ws_id,
-        gaps_in   = { top = 5, right = 124, bottom = 5, left = 124 },
-        gaps_out  = { top = 10, right = 123, bottom = 10, left = 123 },
-    })
-end
 -- workspace 4: monocle, every window fills the screen and they are stacked;
--- ALT+Tab / ALT+SHIFT+Tab flips through them. All others stay "scrolling".
+-- ALT+Tab / ALT+SHIFT+Tab flips through them. All others stay "scrolling"
+-- (workspaces 1..3 use full column_width = 1.0 via THEMES below).
 hl.workspace_rule({ workspace = "4", layout = "monocle" })
 
 -----------------------------------
@@ -201,7 +193,7 @@ local BASE = {
                 col = { active_border = "rgba(7aa2f7ff)", inactive_border = "rgba(41486866)" } },
     scrolling = { column_width = 0.94 },
     decoration = {
-        rounding = 10, active_opacity = 1.0, inactive_opacity = 0.78,
+        rounding = 10, active_opacity = 1.0, inactive_opacity = 0.90,
         dim_inactive = false,
         shadow = { enabled = true, range = 16, render_power = 3, sharp = false, offset = { 0, 6 },
                    color = "rgba(000000cc)", color_inactive = "rgba(00000066)" },
@@ -348,7 +340,7 @@ hl.bind("SUPER + Return", function()
         if w.class == "dropterm" then running = true end
     end
     if not running then
-        hl.exec_cmd(terminal .. " --class dropterm -o font_size=15 -o background_opacity=0.7", { workspace = "special:term" })
+        hl.exec_cmd(terminal .. " --class dropterm -o font_size=15 -o background_opacity=0.82", { workspace = "special:term" })
     else
         hl.dispatch(hl.dsp.workspace.toggle_special("term"))
     end
@@ -428,7 +420,24 @@ hl.bind("SUPER + F", hl.dsp.window.fullscreen())
 hl.bind("SUPER + M", hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" }))
 hl.bind("SUPER + V", hl.dsp.window.float({ action = "toggle" }))
 hl.bind("SUPER + P", hl.dsp.window.pin())
-hl.bind("SUPER + R", hl.dsp.layout("colresize +conf"))   -- 94 % -> full -> 1/2
+-- Toggle scrolling column width between full screen (1.0) and half screen (0.5):
+--   SUPER+R: all columns on the active workspace together (clean 50/50 side-by-side <-> 100%)
+--   SUPER+W: only the currently focused column (100% <-> 50%)
+local function toggle_half_all()
+    local w = hl.get_active_window()
+    if not w or w.floating then return end
+    local mon = w.monitor
+    local mon_w = (mon and mon.width) or 3840
+    local win_w = (type(w.size) == "table" and (w.size.x or w.size[1])) or mon_w
+    if win_w > mon_w * 0.72 then
+        hl.dispatch(hl.dsp.layout("colresize all 0.5"))
+    else
+        hl.dispatch(hl.dsp.layout("colresize all 1.0"))
+    end
+    hl.dispatch(hl.dsp.layout("fit_into_view"))
+end
+hl.bind("SUPER + R", toggle_half_all)
+hl.bind("SUPER + W", hl.dsp.layout("colresize +conf"))
 
 for _, d in ipairs({ "left", "right", "up", "down" }) do
     -- ALT+arrows like on the laptop (note: takes Alt+Left/Right "back/forward" from browsers)

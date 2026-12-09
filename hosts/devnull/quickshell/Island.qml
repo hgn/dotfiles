@@ -5,9 +5,8 @@ import Quickshell.Services.Mpris
 
 // The dynamic island: one black shape that springs between sizes.
 //   idle     clock
-//   compact  clock + cover + equalizer while music plays
-//   info     hover without media: big clock, date, weather
-//   media    hover with media: cover, title, progress, controls
+//   compact  clock + cover/radio badge + equalizer while audio plays
+//   info     hover: big clock, date, weather, privacy + active media/radio below
 //   volume   OSD after a volume change
 // Scroll = volume, middle click = play/pause, right click = do not disturb.
 Item {
@@ -19,21 +18,44 @@ Item {
             || ps.find(p => p.playbackState === MprisPlaybackState.Paused)
             || null
     }
+    readonly property bool isRadio: !!(player && player.identity === "radio")
+    readonly property bool hasArt: !!(player && player.trackArtUrl && String(player.trackArtUrl).length > 0)
+    readonly property bool hasSeek: !!(player && !isRadio && player.lengthSupported && player.length > 0)
+    readonly property string mediaTitle: {
+        if (!player) return ""
+        const t = player.trackTitle || player.identity || ""
+        if (isRadio) {
+            const idx = t.indexOf(" · ")
+            return idx > 0 ? t.slice(0, idx) : t
+        }
+        return t
+    }
+    readonly property string mediaSubtitle: {
+        if (!player) return ""
+        if (isRadio) {
+            const t = player.trackTitle || ""
+            const idx = t.indexOf(" · ")
+            return idx > 0 ? ("♪ " + t.slice(idx + 3)) : "Live-Stream"
+        }
+        return [player.trackArtist, player.trackAlbum].filter(s => s).join("  ·  ")
+    }
     readonly property bool hovered: hover.hovered
     property bool osd: false
     readonly property bool privacyActive: Store.micActive || Store.camActive
     readonly property int privacyExtraW: (Store.micActive && Store.camActive) ? 76
                                        : privacyActive ? 44 : 0
 
-    readonly property string mode: hovered ? (player ? "media" : "info")
+    readonly property string mode: hovered ? "info"
         : osd ? "volume"
         : player ? "compact" : "idle"
+
+    readonly property int infoBaseH: 174 + (privacyActive ? 34 : 0)
+    readonly property int mediaSectionH: !player ? 0 : (hasArt || hasSeek) ? 140 : 122
 
     readonly property var sizes: ({
         idle:    [190 + privacyExtraW, 48],
         compact: [380 + privacyExtraW, 48],
-        info:    [580, privacyActive ? 214 : 178],
-        media:   [620, 172],
+        info:    [580, infoBaseH + mediaSectionH],
         volume:  [460, 64]
     })
     readonly property int targetW: sizes[mode][0]
@@ -91,7 +113,6 @@ Item {
             onClicked: m => {
                 if (m.button === Qt.RightButton) Store.dnd = !Store.dnd
                 else if (m.button === Qt.MiddleButton) { if (island.player) island.player.togglePlaying() }
-                else if (island.mode === "info") Store.run("gnome-calendar")
             }
             onWheel: w => Store.setVolume(Store.volume + (w.angleDelta.y > 0 ? 0.02 : -0.02))
         }
@@ -156,9 +177,21 @@ Item {
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
                 width: 30; height: 30; radius: 8
-                color: Theme.hl
+                color: island.hasArt ? Theme.hl
+                     : island.isRadio ? Qt.rgba(Theme.cyan.r, Theme.cyan.g, Theme.cyan.b, 0.16)
+                     : Theme.hl
+                border.width: (!island.hasArt && island.isRadio) ? 1 : 0
+                border.color: Qt.rgba(Theme.cyan.r, Theme.cyan.g, Theme.cyan.b, 0.45)
+                Icon {
+                    anchors.centerIn: parent
+                    visible: !island.hasArt
+                    code: island.isRadio ? 0xF043B : 0xF0388
+                    size: island.isRadio ? 17 : 16
+                    color: island.isRadio ? Theme.cyan : Theme.fg
+                }
                 Image {
                     anchors.fill: parent
+                    visible: island.hasArt
                     source: island.player ? island.player.trackArtUrl : ""
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
@@ -218,164 +251,261 @@ Item {
             }
         }
 
-        // ---- info: hover without media ---------------------------------------------
+        // ---- info: unified hover (clock, date, weather, privacy + active media/radio)
         Layer {
             name: "info"
-            Column {
-                anchors.centerIn: parent
-                spacing: 10
-                Row {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    spacing: 10
-                    Txt {
-                        text: Qt.formatDateTime(clock.date, "HH:mm")
-                        color: "white"; size: 68; font.weight: Font.Bold
-                    }
-                    Txt {
-                        text: Qt.formatDateTime(clock.date, "ss")
-                        color: Theme.purple; size: 30; font.weight: Font.Bold
-                        anchors.baseline: parent.children[0].baseline
-                    }
-                }
-                Row {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    spacing: 18
-                    Txt {
-                        text: island.de.toString(clock.date, "dddd, d. MMMM")
-                        color: Theme.fg; size: 22; font.weight: Font.Medium
-                    }
-                    Txt {
-                        text: "KW " + island.isoWeek(clock.date)
-                        color: Theme.dim; size: 22
-                    }
-                    Txt { text: Store.weather; color: Theme.cyan; size: 22; visible: Store.weather !== "" }
-                    Icon { code: 0xF009B; size: 21; color: Theme.yellow; visible: Store.dnd }
-                }
-                // Hover detail: show which apps are actively using camera / mic
-                Row {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    visible: island.privacyActive
-                    spacing: 16
-                    Row {
-                        visible: Store.camActive
-                        spacing: 6
-                        Icon { code: 0xF0567; size: 18; color: Theme.green }
-                        Txt {
-                            text: "Kamera" + (Store.camApps.length > 0 ? (": " + Store.camApps.join(", ")) : " aktiv")
-                            color: Theme.green; size: 16; font.weight: Font.DemiBold
-                        }
-                    }
-                    Row {
-                        visible: Store.micActive
-                        spacing: 6
-                        Icon { code: 0xF036C; size: 18; color: Theme.red }
-                        Txt {
-                            text: "Mikrofon" + (Store.micApps.length > 0 ? (": " + Store.micApps.join(", ")) : " aktiv")
-                            color: Theme.red; size: 16; font.weight: Font.DemiBold
-                        }
-                    }
-                }
-            }
-        }
-
-        // ---- media: hover with a player -----------------------------------------------
-        Layer {
-            name: "media"
             Timer {
                 interval: 1000; repeat: true
-                running: island.mode === "media" && island.player && island.player.isPlaying
+                running: island.mode === "info" && island.hasSeek && island.player && island.player.isPlaying
                 onTriggered: island.player.positionChanged()
             }
-            ClippingRectangle {
-                id: art
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                width: 124; height: 124; radius: 18
-                color: Theme.hl
-                Icon { anchors.centerIn: parent; code: 0xF0388; size: 48; color: Theme.dim }
-                Image {
-                    anchors.fill: parent
-                    source: island.player ? island.player.trackArtUrl : ""
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: true
-                }
-            }
             Column {
-                anchors.left: art.right
-                anchors.leftMargin: 18
+                anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 6
-                Txt {
-                    width: parent.width
-                    text: island.player ? (island.player.trackTitle || island.player.identity) : ""
-                    color: "white"; size: 20; font.weight: Font.Bold
-                }
-                Txt {
-                    width: parent.width
-                    text: island.player ? [island.player.trackArtist, island.player.trackAlbum].filter(s => s).join("  ·  ") : ""
-                    color: Theme.dim; size: 16
-                }
+                spacing: 12
+
+                // Top block: big clock, date, KW, weather, privacy (click -> calendar)
                 Item {
-                    width: parent.width; height: 22
-                    visible: island.player && island.player.lengthSupported && island.player.length > 0
-                    Rectangle {
-                        id: bar
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: parent.width; height: 6; radius: 3
-                        color: Qt.rgba(1, 1, 1, 0.12)
-                        Rectangle {
-                            height: parent.height; radius: 3
-                            width: island.player && island.player.length > 0
-                                   ? parent.width * Math.min(1, island.player.position / island.player.length) : 0
-                            color: Theme.green
-                        }
-                    }
+                    width: parent.width
+                    height: clockCol.implicitHeight
                     MouseArea {
                         anchors.fill: parent
+                        acceptedButtons: Qt.LeftButton
+                        propagateComposedEvents: true
                         cursorShape: Qt.PointingHandCursor
-                        enabled: island.player && island.player.canSeek
-                        onClicked: m => island.player.position = island.player.length * (m.x / width)
+                        onClicked: Store.run("gnome-calendar")
+                        onWheel: w => { w.accepted = false }
+                    }
+                    Column {
+                        id: clockCol
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        spacing: 8
+                        Row {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            spacing: 10
+                            Txt {
+                                text: Qt.formatDateTime(clock.date, "HH:mm")
+                                color: "white"; size: 64; font.weight: Font.Bold
+                            }
+                            Txt {
+                                text: Qt.formatDateTime(clock.date, "ss")
+                                color: Theme.purple; size: 28; font.weight: Font.Bold
+                                anchors.baseline: parent.children[0].baseline
+                            }
+                        }
+                        Row {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            spacing: 18
+                            Txt {
+                                text: island.de.toString(clock.date, "dddd, d. MMMM")
+                                color: Theme.fg; size: 21; font.weight: Font.Medium
+                            }
+                            Txt {
+                                text: "KW " + island.isoWeek(clock.date)
+                                color: Theme.dim; size: 21
+                            }
+                            Txt { text: Store.weather; color: Theme.cyan; size: 21; visible: Store.weather !== "" }
+                            Icon { code: 0xF009B; size: 20; color: Theme.yellow; visible: Store.dnd }
+                        }
+                        Row {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            visible: island.privacyActive
+                            spacing: 16
+                            Row {
+                                visible: Store.camActive
+                                spacing: 6
+                                Icon { code: 0xF0567; size: 18; color: Theme.green }
+                                Txt {
+                                    text: "Kamera" + (Store.camApps.length > 0 ? (": " + Store.camApps.join(", ")) : " aktiv")
+                                    color: Theme.green; size: 16; font.weight: Font.DemiBold
+                                }
+                            }
+                            Row {
+                                visible: Store.micActive
+                                spacing: 6
+                                Icon { code: 0xF036C; size: 18; color: Theme.red }
+                                Txt {
+                                    text: "Mikrofon" + (Store.micApps.length > 0 ? (": " + Store.micApps.join(", ")) : " aktiv")
+                                    color: Theme.red; size: 16; font.weight: Font.DemiBold
+                                }
+                            }
+                        }
                     }
                 }
+
+                // Hairline divider when audio/radio is active
+                Rectangle {
+                    visible: !!island.player
+                    width: parent.width - 12
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    height: 1
+                    color: Qt.rgba(1, 1, 1, 0.10)
+                }
+
+                // Bottom block: active radio / media player
                 Item {
-                    width: parent.width; height: 34
-                    function fmt(s) { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0") }
-                    Txt {
+                    visible: !!island.player
+                    width: parent.width - 12
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    height: Math.max(art.visible ? art.height : 0, mediaCol.implicitHeight)
+
+                    ClippingRectangle {
+                        id: art
+                        visible: island.hasArt
                         anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
-                        size: 13; color: Theme.dim
-                        text: island.player && island.player.lengthSupported
-                              ? parent.fmt(island.player.position) + " / " + parent.fmt(island.player.length) : ""
-                    }
-                    Row {
-                        anchors.centerIn: parent
-                        spacing: 6
-                        Chip {
-                            implicitHeight: 34
-                            Icon { code: 0xF04AE; size: 22 }
-                            onClicked: if (island.player) island.player.previous()
-                        }
-                        Chip {
-                            implicitHeight: 34
-                            hoverColor: Qt.rgba(0.62, 0.81, 0.42, 0.25)
-                            Icon {
-                                code: island.player && island.player.isPlaying ? 0xF03E4 : 0xF040A
-                                size: 24; color: Theme.green
-                            }
-                            onClicked: if (island.player) island.player.togglePlaying()
-                        }
-                        Chip {
-                            implicitHeight: 34
-                            Icon { code: 0xF04AD; size: 22 }
-                            onClicked: if (island.player) island.player.next()
+                        width: 96; height: 96; radius: 14
+                        color: Theme.hl
+                        Image {
+                            anchors.fill: parent
+                            source: island.player ? island.player.trackArtUrl : ""
+                            fillMode: Image.PreserveAspectCrop
+                            asynchronous: true
                         }
                     }
-                    Txt {
+
+                    Column {
+                        id: mediaCol
+                        anchors.left: art.visible ? art.right : parent.left
+                        anchors.leftMargin: art.visible ? 16 : 0
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
-                        size: 13; color: Theme.dim
-                        text: island.player ? island.player.identity : ""
+                        spacing: 6
+
+                        Item {
+                            width: parent.width; height: 26
+                            Row {
+                                anchors.left: parent.left
+                                anchors.right: liveBadge.visible ? liveBadge.left : parent.right
+                                anchors.rightMargin: liveBadge.visible ? 12 : 0
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 8
+                                Icon {
+                                    visible: island.isRadio
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    code: 0xF043B; size: 20; color: Theme.cyan
+                                }
+                                Txt {
+                                    width: parent.width - (island.isRadio ? 28 : 0)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: island.mediaTitle
+                                    color: "white"; size: 19; font.weight: Font.Bold
+                                }
+                            }
+                            Rectangle {
+                                id: liveBadge
+                                visible: island.isRadio
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                height: 22; radius: 7
+                                width: liveRow.implicitWidth + 14
+                                readonly property bool playing: !!(island.player && island.player.isPlaying)
+                                color: playing ? Qt.rgba(Theme.green.r, Theme.green.g, Theme.green.b, 0.16)
+                                               : Qt.rgba(Theme.yellow.r, Theme.yellow.g, Theme.yellow.b, 0.16)
+                                border.width: 1
+                                border.color: playing ? Qt.rgba(Theme.green.r, Theme.green.g, Theme.green.b, 0.55)
+                                                      : Qt.rgba(Theme.yellow.r, Theme.yellow.g, Theme.yellow.b, 0.55)
+                                Row {
+                                    id: liveRow
+                                    anchors.centerIn: parent
+                                    spacing: 5
+                                    Rectangle {
+                                        width: 6; height: 6; radius: 3
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: liveBadge.playing ? Theme.green : Theme.yellow
+                                    }
+                                    Txt {
+                                        text: liveBadge.playing ? "LIVE" : "PAUSE"
+                                        size: 11; font.weight: Font.Bold
+                                        color: liveBadge.playing ? Theme.green : Theme.yellow
+                                    }
+                                }
+                            }
+                        }
+
+                        Txt {
+                            width: parent.width
+                            visible: text !== ""
+                            text: island.mediaSubtitle
+                            color: (island.isRadio && text.startsWith("♪ ")) ? Theme.cyan : Theme.dim
+                            size: 15
+                        }
+
+                        Item {
+                            width: parent.width; height: 18
+                            visible: island.hasSeek
+                            Rectangle {
+                                id: bar
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width; height: 6; radius: 3
+                                color: Qt.rgba(1, 1, 1, 0.12)
+                                Rectangle {
+                                    height: parent.height; radius: 3
+                                    width: island.player && island.player.length > 0
+                                           ? parent.width * Math.min(1, island.player.position / island.player.length) : 0
+                                    color: Theme.green
+                                }
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                enabled: island.player && island.player.canSeek
+                                onClicked: m => island.player.position = island.player.length * (m.x / width)
+                            }
+                        }
+
+                        Item {
+                            width: parent.width; height: 34
+                            function fmt(s) { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0") }
+                            Txt {
+                                anchors.left: parent.left
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: island.hasSeek
+                                size: 13; color: Theme.dim
+                                text: island.hasSeek
+                                      ? parent.fmt(island.player.position) + " / " + parent.fmt(island.player.length) : ""
+                            }
+                            Row {
+                                anchors.centerIn: parent
+                                spacing: 8
+                                Chip {
+                                    visible: !island.isRadio && !!(island.player && island.player.canGoPrevious)
+                                    implicitHeight: 34
+                                    Icon { code: 0xF04AE; size: 22 }
+                                    onClicked: if (island.player) island.player.previous()
+                                }
+                                Chip {
+                                    implicitHeight: 34
+                                    hoverColor: Qt.rgba(0.62, 0.81, 0.42, 0.25)
+                                    Icon {
+                                        code: island.player && island.player.isPlaying ? 0xF03E4 : 0xF040A
+                                        size: 24; color: Theme.green
+                                    }
+                                    onClicked: if (island.player) island.player.togglePlaying()
+                                }
+                                Chip {
+                                    visible: !island.isRadio && !!(island.player && island.player.canGoNext)
+                                    implicitHeight: 34
+                                    Icon { code: 0xF04AD; size: 22 }
+                                    onClicked: if (island.player) island.player.next()
+                                }
+                                Chip {
+                                    visible: island.isRadio
+                                    implicitHeight: 34
+                                    hoverColor: Qt.rgba(0.97, 0.46, 0.56, 0.25)
+                                    Icon { code: 0xF04DB; size: 20; color: Theme.red }
+                                    onClicked: Store.run(Store.home + "/bin/radio stop")
+                                }
+                            }
+                            Txt {
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: !island.isRadio
+                                size: 13; color: Theme.dim
+                                text: island.player ? island.player.identity : ""
+                            }
+                        }
                     }
                 }
             }

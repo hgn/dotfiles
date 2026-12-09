@@ -11,7 +11,7 @@ PanelWindow {
     screen: modelData
 
     anchors { top: true; left: true; right: true }
-    implicitHeight: 260
+    implicitHeight: 420
     exclusiveZone: Theme.barHeight
     color: "transparent"
     WlrLayershell.namespace: "quickshell"

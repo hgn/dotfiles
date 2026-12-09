@@ -1,0 +1,1223 @@
+#!/usr/bin/env python3
+"""RX://RADIO — Minimalist hacker-style terminal internet radio tuner.
+
+Powered by mpv (JSON IPC + MPRIS for Quickshell Dynamic Island) and cava
+(native PipeWire live FFT spectrum analyzer, with graceful fallback).
+
+Usage:
+  radio                  Reattach to running radio, or tune to last station
+  radio <station|#|url>  Tune directly to station (e.g. dlf, egofm, defcon)
+  radio -b <station>     Start/switch station in background (detached)
+  radio stop             Stop running radio
+  radio status           Print current playback status
+  radio list             List available stations
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import select
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import tty
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+
+@dataclass(frozen=True)
+class Station:
+    key: str
+    name: str
+    url: str
+    tag: str
+    tagline: str
+
+
+BUILTIN_STATIONS: list[Station] = [
+    Station(
+        "dlf",
+        "Deutschlandfunk",
+        "https://st01.sslstream.dlf.de/dlf/01/high/opus/stream.opus?aggregator=web",
+        "NEWS",
+        "Alles von Relevanz · Opus",
+    ),
+    Station(
+        "dlf-kultur",
+        "Deutschlandfunk Kultur",
+        "https://st02.sslstream.dlf.de/dlf/02/high/opus/stream.opus?aggregator=web",
+        "KULTUR",
+        "Das Feuilleton im Radio · Opus",
+    ),
+    Station(
+        "dlf-nova",
+        "Deutschlandfunk Nova",
+        "https://st03.sslstream.dlf.de/dlf/03/high/opus/stream.opus?aggregator=web",
+        "WISSEN",
+        "Pop, Politik & Wissen · Opus",
+    ),
+    Station(
+        "egofm",
+        "egoRAP",
+        "https://streams.egofm.de/egoRAP-hq",
+        "HIPHOP",
+        "egoFM Rap & Hip-Hop Stream",
+    ),
+    Station(
+        "egofm-main",
+        "egoFM",
+        "https://streams.egofm.de/egoFM-hq",
+        "INDIE",
+        "Das Radio fuer Musikentdecker",
+    ),
+    Station(
+        "fm4",
+        "ORF FM4",
+        "https://orf-live.ors-shoutcast.at/fm4-q2a",
+        "ALT",
+        "You're at home, baby · 192k",
+    ),
+    Station(
+        "bytefm",
+        "ByteFM",
+        "https://uplink.byte.fm/bytefm-main/mp3-128/",
+        "INDIE",
+        "Handverlesene Musikmoderation",
+    ),
+    Station(
+        "fip",
+        "Radio France FIP",
+        "https://icecast.radiofrance.fr/fip-hifi.aac",
+        "JAZZ",
+        "Eclectic Hi-Fi · Paris 192k",
+    ),
+    Station(
+        "defcon",
+        "SomaFM DEF CON",
+        "https://ice6.somafm.com/defcon-128-aac",
+        "HACKER",
+        "Music for Hacking · SomaFM",
+    ),
+    Station(
+        "groove",
+        "SomaFM Groove Salad",
+        "https://ice6.somafm.com/groovesalad-128-aac",
+        "CHILL",
+        "Ambient & Downtempo Beats",
+    ),
+    Station(
+        "drone",
+        "SomaFM Drone Zone",
+        "https://ice6.somafm.com/dronezone-128-aac",
+        "FOCUS",
+        "Atmospheric Deep Space Focus",
+    ),
+]
+
+UID = os.getuid()
+RUNTIME_DIR = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/radio-{UID}")
+IPC_SOCK = RUNTIME_DIR / "radio-mpv.sock"
+STATE_FILE = RUNTIME_DIR / "radio-state.json"
+CACHE_LAST = Path.home() / ".cache" / "radio-last"
+USER_STATIONS = Path.home() / ".config" / "radio" / "stations.conf"
+
+# Tokyo Night truecolor palette
+RST = "\x1b[0m"
+BOLD = "\x1b[1m"
+DIM = "\x1b[2m"
+
+
+def fg(r: int, g: int, b: int) -> str:
+    return f"\x1b[38;2;{r};{g};{b}m"
+
+
+def bg(r: int, g: int, b: int) -> str:
+    return f"\x1b[48;2;{r};{g};{b}m"
+
+
+C_BORDER = fg(59, 66, 97)       # #3b4261
+C_MUTED = fg(86, 95, 137)       # #565f89
+C_DIM = fg(120, 128, 168)       # #7880a8
+C_TEXT = fg(192, 202, 245)      # #c0caf5
+C_WHITE = fg(240, 244, 255)     # #f0f4ff
+C_BLUE = fg(122, 162, 247)      # #7aa2f7
+C_CYAN = fg(125, 207, 255)      # #7dcfff
+C_PURPLE = fg(187, 154, 247)    # #bb9af7
+C_GREEN = fg(158, 206, 106)     # #9ece6a
+C_YELLOW = fg(224, 175, 104)    # #e0af68
+C_RED = fg(247, 118, 142)       # #f7768e
+BG_SEL = bg(41, 46, 66)         # #292e42
+BG_ACTIVE = bg(31, 35, 53)      # #1f2335
+BG_BADGE_ON = bg(30, 52, 34)
+BG_BADGE_PAUSED = bg(58, 46, 26)
+BG_BADGE_MUTE = bg(60, 28, 36)
+
+TAG_COLORS = {
+    "NEWS": C_CYAN,
+    "KULTUR": C_PURPLE,
+    "WISSEN": C_BLUE,
+    "HIPHOP": C_YELLOW,
+    "INDIE": C_GREEN,
+    "ALT": C_RED,
+    "JAZZ": C_YELLOW,
+    "HACKER": C_GREEN,
+    "CHILL": C_CYAN,
+    "FOCUS": C_PURPLE,
+    "URL": C_BLUE,
+}
+
+# Spectrum vertical gradient (bottom -> top)
+SPEC_GRADIENT = [
+    (65, 166, 181),   # teal
+    (125, 207, 255),  # cyan
+    (122, 162, 247),  # blue
+    (157, 124, 216),  # violet
+    (187, 154, 247),  # purple
+    (247, 118, 142),  # coral-red peak
+]
+
+BLOCKS = " ▁▂▃▄▅▆▇█"
+
+
+def load_stations() -> list[Station]:
+    """Load built-in stations plus optional user stations (~/.config/radio/stations.conf).
+
+    Format per line: key | Name | URL | TAG | Tagline
+    """
+    stations = list(BUILTIN_STATIONS)
+    if not USER_STATIONS.is_file():
+        return stations
+    by_key = {s.key: i for i, s in enumerate(stations)}
+    for raw in USER_STATIONS.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) < 3:
+            continue
+        key, name, url = parts[0], parts[1], parts[2]
+        tag = parts[3].upper() if len(parts) > 3 and parts[3] else "RADIO"
+        tagline = parts[4] if len(parts) > 4 else ""
+        st = Station(key, name, url, tag, tagline)
+        if key in by_key:
+            stations[by_key[key]] = st
+        else:
+            by_key[key] = len(stations)
+            stations.append(st)
+    return stations
+
+
+def resolve_station(query: str, stations: list[Station]) -> Station | None:
+    q = query.strip()
+    if q.startswith(("http://", "https://")):
+        return Station("custom", q.split("/")[2] if len(q.split("/")) > 2 else "Stream", q, "URL", q)
+    if q.isdigit():
+        idx = int(q) - 1
+        if 0 <= idx < len(stations):
+            return stations[idx]
+        return None
+    ql = q.lower()
+    for s in stations:
+        if s.key.lower() == ql:
+            return s
+    for s in stations:
+        if ql in s.key.lower() or ql in s.name.lower():
+            return s
+    return None
+
+
+def save_last_station(key: str) -> None:
+    if key == "custom":
+        return
+    try:
+        CACHE_LAST.parent.mkdir(parents=True, exist_ok=True)
+        CACHE_LAST.write_text(key + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def load_last_station(stations: list[Station]) -> Station:
+    try:
+        if CACHE_LAST.is_file():
+            key = CACHE_LAST.read_text(encoding="utf-8").strip()
+            st = resolve_station(key, stations)
+            if st:
+                return st
+    except OSError:
+        pass
+    return stations[0]
+
+
+def save_runtime_state(station: Station, pid: int, started_at: float) -> None:
+    try:
+        RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+        STATE_FILE.write_text(
+            json.dumps(
+                {
+                    "key": station.key,
+                    "name": station.name,
+                    "url": station.url,
+                    "tag": station.tag,
+                    "tagline": station.tagline,
+                    "pid": pid,
+                    "started_at": started_at,
+                }
+            ),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def load_runtime_state() -> dict[str, Any] | None:
+    try:
+        if STATE_FILE.is_file():
+            return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return None
+
+
+class MpvClient:
+    """Non-blocking mpv JSON IPC client."""
+
+    def __init__(self, sock_path: Path) -> None:
+        self.sock_path = sock_path
+        self.sock: socket.socket | None = None
+        self._buf = b""
+        self._req_id = 1
+        self.props: dict[str, Any] = {
+            "pause": False,
+            "mute": False,
+            "volume": 100.0,
+            "audio-codec-name": "",
+            "audio-bitrate": 0,
+            "audio-params": {},
+            "demuxer-cache-duration": 0.0,
+            "metadata": {},
+            "core-idle": True,
+            "idle-active": False,
+            "media-title": "",
+        }
+        self._last_mpris_title = ""
+
+    def connect(self, timeout: float = 3.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.sock_path.exists():
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    s.connect(str(self.sock_path))
+                    s.setblocking(False)
+                    self.sock = s
+                    self._subscribe()
+                    return True
+                except OSError:
+                    s.close()
+            time.sleep(0.05)
+        return False
+
+    def is_connected(self) -> bool:
+        return self.sock is not None
+
+    def close(self) -> None:
+        if self.sock:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+
+    def send(self, *cmd: Any) -> None:
+        if not self.sock:
+            return
+        self._req_id += 1
+        payload = (json.dumps({"command": list(cmd), "request_id": self._req_id}) + "\n").encode("utf-8")
+        try:
+            self.sock.sendall(payload)
+        except OSError:
+            self.close()
+
+    def _subscribe(self) -> None:
+        for idx, prop in enumerate(
+            [
+                "pause",
+                "mute",
+                "volume",
+                "audio-codec-name",
+                "audio-bitrate",
+                "audio-params",
+                "demuxer-cache-duration",
+                "metadata",
+                "core-idle",
+                "idle-active",
+                "media-title",
+            ],
+            start=1,
+        ):
+            self.send("observe_property", idx, prop)
+
+    def poll(self) -> bool:
+        """Read pending IPC events. Returns False if mpv disconnected."""
+        if not self.sock:
+            return False
+        while True:
+            try:
+                chunk = self.sock.recv(8192)
+                if not chunk:
+                    self.close()
+                    return False
+                self._buf += chunk
+            except BlockingIOError:
+                break
+            except OSError:
+                self.close()
+                return False
+
+        while b"\n" in self._buf:
+            line, self._buf = self._buf.split(b"\n", 1)
+            if not line:
+                continue
+            try:
+                msg = json.loads(line.decode("utf-8", errors="ignore"))
+            except json.JSONDecodeError:
+                continue
+            if msg.get("event") == "property-change":
+                name = msg.get("name")
+                if name in self.props:
+                    self.props[name] = msg.get("data")
+        return True
+
+    def sync_mpris_title(self, station: Station) -> None:
+        """Keep MPRIS title clean: 'Station · Track' or 'Station'."""
+        meta = self.props.get("metadata") or {}
+        icy_title = ""
+        if isinstance(meta, dict):
+            icy_title = str(meta.get("icy-title") or meta.get("title") or "").strip()
+        desired = f"{station.name} · {icy_title}" if icy_title else station.name
+        if desired != self._last_mpris_title:
+            self._last_mpris_title = desired
+            self.send("set_property", "force-media-title", desired)
+
+
+def mpv_is_alive() -> bool:
+    if not IPC_SOCK.exists():
+        return False
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.settimeout(0.3)
+        s.connect(str(IPC_SOCK))
+        s.close()
+        return True
+    except OSError:
+        s.close()
+        try:
+            IPC_SOCK.unlink()
+        except OSError:
+            pass
+        return False
+
+
+def spawn_mpv(station: Station) -> int:
+    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+    if IPC_SOCK.exists():
+        try:
+            IPC_SOCK.unlink()
+        except OSError:
+            pass
+    cmd = [
+        "mpv",
+        "--no-video",
+        "--no-terminal",
+        "--idle=yes",
+        f"--input-ipc-server={IPC_SOCK}",
+        f"--force-media-title={station.name}",
+        "--cache=yes",
+        "--demuxer-max-bytes=4MiB",
+        "--audio-client-name=radio",
+        station.url,
+    ]
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    save_runtime_state(station, proc.pid, time.time())
+    save_last_station(station.key)
+    return proc.pid
+
+
+def stop_mpv() -> bool:
+    stopped = False
+    if mpv_is_alive():
+        client = MpvClient(IPC_SOCK)
+        if client.connect(timeout=1.0):
+            client.send("quit")
+            client.close()
+            stopped = True
+            for _ in range(20):
+                if not IPC_SOCK.exists():
+                    break
+                time.sleep(0.05)
+    st = load_runtime_state()
+    if st and isinstance(st.get("pid"), int):
+        try:
+            os.kill(st["pid"], signal.SIGTERM)
+            stopped = True
+        except ProcessLookupError:
+            pass
+        except OSError:
+            pass
+    for p in (IPC_SOCK, STATE_FILE):
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    return stopped
+
+
+class CavaFeed:
+    """Live PipeWire FFT spectrum feed via cava (optional, graceful fallback)."""
+
+    def __init__(self, bars: int = 48) -> None:
+        self.bars = max(12, bars)
+        self.proc: subprocess.Popen[bytes] | None = None
+        self.conf_path: Path | None = None
+        self.values: list[float] = [0.0] * self.bars
+        self.peaks: list[float] = [0.0] * self.bars
+        self._buf = b""
+        self.available = shutil.which("cava") is not None
+
+    def start(self, bars: int) -> None:
+        self.stop()
+        self.bars = max(12, min(160, bars))
+        self.values = [0.0] * self.bars
+        self.peaks = [0.0] * self.bars
+        if not self.available:
+            return
+        conf = (
+            "[general]\n"
+            "framerate = 30\n"
+            f"bars = {self.bars}\n"
+            "autosens = 1\n"
+            "sensitivity = 140\n"
+            "lower_cutoff_freq = 45\n"
+            "higher_cutoff_freq = 14000\n"
+            "[input]\n"
+            "method = pipewire\n"
+            "source = auto\n"
+            "[output]\n"
+            "method = raw\n"
+            "raw_target = /dev/stdout\n"
+            "data_format = ascii\n"
+            "ascii_max_range = 100\n"
+            "[smoothing]\n"
+            "monstercat = 1\n"
+            "waves = 0\n"
+            "noise_reduction = 55\n"
+        )
+        try:
+            tf = tempfile.NamedTemporaryFile(
+                prefix="radio-cava-", suffix=".conf", mode="w", delete=False, encoding="utf-8"
+            )
+            tf.write(conf)
+            tf.close()
+            self.conf_path = Path(tf.name)
+            self.proc = subprocess.Popen(
+                ["cava", "-p", str(self.conf_path)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            assert self.proc.stdout is not None
+            os.set_blocking(self.proc.stdout.fileno(), False)
+        except Exception:
+            self.stop()
+
+    def poll(self, playing: bool, muted: bool, dt: float) -> None:
+        got_frame = False
+        if self.proc and self.proc.stdout:
+            while True:
+                try:
+                    chunk = self.proc.stdout.read(8192)
+                    if not chunk:
+                        break
+                    self._buf += chunk
+                except (BlockingIOError, OSError):
+                    break
+            if b"\n" in self._buf:
+                lines = self._buf.split(b"\n")
+                self._buf = lines[-1]
+                # Use the freshest complete frame
+                for raw in reversed(lines[:-1]):
+                    parts = raw.decode("ascii", errors="ignore").strip().rstrip(";").split(";")
+                    if len(parts) == self.bars:
+                        try:
+                            vals = [min(1.0, max(0.0, int(x) / 100.0)) for x in parts]
+                            self.values = vals
+                            got_frame = True
+                            break
+                        except ValueError:
+                            continue
+
+        if not self.proc:
+            # Fallback animated synth carrier when cava isn't installed
+            t = time.monotonic()
+            if playing and not muted:
+                for i in range(self.bars):
+                    x = i / max(1, self.bars - 1)
+                    env = math.sin(x * math.pi) ** 0.7
+                    v = (
+                        0.40
+                        + 0.30 * math.sin(t * 4.2 + i * 0.45)
+                        + 0.20 * math.cos(t * 7.1 - i * 0.72)
+                        + 0.12 * math.sin(t * 11.3 + i * 1.15)
+                    ) * env
+                    self.values[i] = max(0.03, min(0.95, v))
+            else:
+                for i in range(self.bars):
+                    self.values[i] *= max(0.0, 1.0 - dt * 6.0)
+        elif not got_frame and (not playing or muted):
+            for i in range(self.bars):
+                self.values[i] *= max(0.0, 1.0 - dt * 8.0)
+
+        # Peak-hold with smooth gravity decay
+        decay = dt * 0.55
+        for i in range(self.bars):
+            v = self.values[i]
+            if v >= self.peaks[i]:
+                self.peaks[i] = v
+            else:
+                self.peaks[i] = max(v, self.peaks[i] - decay)
+
+    def stop(self) -> None:
+        if self.proc:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=0.5)
+            except Exception:
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+            self.proc = None
+        if self.conf_path:
+            try:
+                self.conf_path.unlink()
+            except OSError:
+                pass
+            self.conf_path = None
+
+
+def trunc(text: str, width: int) -> str:
+    if width <= 0:
+        return ""
+    if len(text) <= width:
+        return text
+    if width == 1:
+        return "…"
+    return text[: width - 1] + "…"
+
+
+def fmt_duration(seconds: float) -> str:
+    s = max(0, int(seconds))
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{sec:02d}"
+
+
+def gradient_color(row_from_bottom: int, total_rows: int) -> str:
+    if total_rows <= 1:
+        r, g, b = SPEC_GRADIENT[2]
+        return fg(r, g, b)
+    frac = row_from_bottom / (total_rows - 1)
+    pos = frac * (len(SPEC_GRADIENT) - 1)
+    i0 = min(len(SPEC_GRADIENT) - 2, int(pos))
+    t = pos - i0
+    c0, c1 = SPEC_GRADIENT[i0], SPEC_GRADIENT[i0 + 1]
+    r = int(c0[0] + (c1[0] - c0[0]) * t)
+    g = int(c0[1] + (c1[1] - c0[1]) * t)
+    b = int(c0[2] + (c1[2] - c0[2]) * t)
+    return fg(r, g, b)
+
+
+def bar_meter(frac: float, width: int, fill_color: str) -> str:
+    frac = max(0.0, min(1.0, frac))
+    filled = int(round(frac * width))
+    return f"{fill_color}{'█' * filled}{C_BORDER}{'░' * (width - filled)}{RST}"
+
+
+class RadioTUI:
+    def __init__(self, stations: list[Station], station: Station, client: MpvClient, started_at: float) -> None:
+        self.stations = stations
+        self.current = station
+        self.cursor = next((i for i, s in enumerate(stations) if s.key == station.key), 0)
+        self.client = client
+        self.started_at = started_at
+        self.detach_on_exit = False
+        self.running = True
+        self.toast = ""
+        self.toast_until = 0.0
+        self.cols, self.rows = shutil.get_terminal_size((100, 30))
+        self.cava = CavaFeed(self._calc_bars())
+        self._resized = False
+
+    def _calc_bars(self) -> int:
+        inner = max(24, self.cols - 4)
+        # 2 chars per bar when wide so bars have crisp spacing; 1 char when narrow
+        if inner >= 68:
+            return max(16, (inner - 2) // 2)
+        return max(12, inner - 2)
+
+    def _set_toast(self, msg: str, duration: float = 2.0) -> None:
+        self.toast = msg
+        self.toast_until = time.monotonic() + duration
+
+    def tune(self, station: Station) -> None:
+        self.current = station
+        self.started_at = time.time()
+        self.client._last_mpris_title = ""
+        self.client.props["metadata"] = {}
+        self.client.props["audio-codec-name"] = ""
+        self.client.props["audio-bitrate"] = 0
+        self.client.props["demuxer-cache-duration"] = 0.0
+        self.client.send("set_property", "force-media-title", station.name)
+        self.client.send("loadfile", station.url, "replace")
+        self.client.send("set_property", "pause", False)
+        st = load_runtime_state() or {}
+        save_runtime_state(station, int(st.get("pid", 0)), self.started_at)
+        save_last_station(station.key)
+        self._set_toast(f"TUNED → {station.name}")
+
+    def handle_key(self, data: bytes) -> None:
+        if not data:
+            return
+        # Handle escape sequences (arrows)
+        if data.startswith(b"\x1b["):
+            if data.startswith(b"\x1b[A"):  # Up
+                self.cursor = (self.cursor - 1) % len(self.stations)
+            elif data.startswith(b"\x1b[B"):  # Down
+                self.cursor = (self.cursor + 1) % len(self.stations)
+            elif data.startswith(b"\x1b[C"):  # Right -> vol +5
+                self.client.send("add", "volume", 5)
+            elif data.startswith(b"\x1b[D"):  # Left -> vol -5
+                self.client.send("add", "volume", -5)
+            return
+
+        ch = data.decode("utf-8", errors="ignore")
+        if ch in ("q", "Q", "\x03"):  # q or Ctrl-C
+            self.detach_on_exit = False
+            self.running = False
+        elif ch in ("b", "B", "d", "D"):
+            self.detach_on_exit = True
+            self.running = False
+        elif ch == " ":
+            self.client.send("cycle", "pause")
+        elif ch in ("m", "M"):
+            self.client.send("cycle", "mute")
+        elif ch in ("+", "=", "]"):
+            self.client.send("add", "volume", 5)
+        elif ch in ("-", "_", "["):
+            self.client.send("add", "volume", -5)
+        elif ch == "j":
+            self.cursor = (self.cursor + 1) % len(self.stations)
+        elif ch == "k":
+            self.cursor = (self.cursor - 1) % len(self.stations)
+        elif ch == "n":
+            idx = next((i for i, s in enumerate(self.stations) if s.key == self.current.key), self.cursor)
+            self.cursor = (idx + 1) % len(self.stations)
+            self.tune(self.stations[self.cursor])
+        elif ch == "p":
+            idx = next((i for i, s in enumerate(self.stations) if s.key == self.current.key), self.cursor)
+            self.cursor = (idx - 1) % len(self.stations)
+            self.tune(self.stations[self.cursor])
+        elif ch in ("\r", "\n"):
+            self.tune(self.stations[self.cursor])
+        elif ch in ("r", "R"):
+            self.tune(self.current)
+        elif ch.isdigit():
+            num = 10 if ch == "0" else int(ch)
+            if 1 <= num <= len(self.stations):
+                self.cursor = num - 1
+                self.tune(self.stations[self.cursor])
+
+    def _box_line(self, content: str, visible_len: int, inner_w: int) -> str:
+        pad = max(0, inner_w - visible_len)
+        return f"{C_BORDER}│{RST}{content}{' ' * pad}{C_BORDER}│{RST}"
+
+    def _render_dial(self, width: int) -> tuple[str, int]:
+        """Render a compact SDR-style tuner dial across `width` chars."""
+        n = len(self.stations)
+        active_idx = next((i for i, s in enumerate(self.stations) if s.key == self.current.key), -1)
+        if width < 20 or n == 0:
+            return "", 0
+        positions: dict[int, int] = {}
+        for i in range(n):
+            pos = int(round((i + 0.5) * (width - 1) / n))
+            positions[pos] = i
+        out: list[str] = []
+        for x in range(width):
+            if x in positions:
+                idx = positions[x]
+                if idx == active_idx:
+                    out.append(f"{BOLD}{C_CYAN}◆{RST}")
+                elif idx == self.cursor:
+                    out.append(f"{C_PURPLE}◇{RST}")
+                else:
+                    out.append(f"{C_MUTED}┼{RST}")
+            else:
+                out.append(f"{C_BORDER}─{RST}")
+        return "".join(out), width
+
+    def render(self) -> str:
+        w = max(56, self.cols)
+        h = max(16, self.rows)
+        inner = w - 2
+
+        paused = bool(self.client.props.get("pause"))
+        muted = bool(self.client.props.get("mute"))
+        core_idle = bool(self.client.props.get("core-idle"))
+        vol = float(self.client.props.get("volume") or 0.0)
+        codec = str(self.client.props.get("audio-codec-name") or "").upper() or "—"
+        bitrate = self.client.props.get("audio-bitrate") or 0
+        aparams = self.client.props.get("audio-params") or {}
+        cache_s = float(self.client.props.get("demuxer-cache-duration") or 0.0)
+        meta = self.client.props.get("metadata") or {}
+        icy_title = ""
+        icy_br = ""
+        if isinstance(meta, dict):
+            icy_title = str(meta.get("icy-title") or meta.get("title") or "").strip()
+            icy_br = str(meta.get("icy-br") or "").strip()
+
+        sr = aparams.get("samplerate") if isinstance(aparams, dict) else None
+        ch_cnt = aparams.get("channel-count") if isinstance(aparams, dict) else None
+        sr_str = f"{sr / 1000:.1f}kHz" if isinstance(sr, (int, float)) and sr else "—"
+        ch_str = f"{ch_cnt}ch" if ch_cnt else ""
+        if isinstance(bitrate, (int, float)) and bitrate > 0:
+            br_str = f"{int(bitrate // 1000)}kbps"
+        elif icy_br:
+            br_str = f"{icy_br}kbps"
+        else:
+            br_str = "live"
+
+        elapsed = fmt_duration(time.time() - self.started_at)
+
+        # Status badge
+        if muted:
+            badge_plain = f" ■ MUTED   {elapsed} "
+            badge = f"{BG_BADGE_MUTE}{BOLD}{C_RED}{badge_plain}{RST}"
+        elif paused:
+            badge_plain = f" ❚❚ PAUSED {elapsed} "
+            badge = f"{BG_BADGE_PAUSED}{BOLD}{C_YELLOW}{badge_plain}{RST}"
+        elif core_idle and cache_s < 0.2:
+            spinner = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[int(time.monotonic() * 10) % 10]
+            badge_plain = f" {spinner} SYNCING {elapsed} "
+            badge = f"{BG_BADGE_PAUSED}{BOLD}{C_YELLOW}{badge_plain}{RST}"
+        else:
+            pulse = "●" if int(time.monotonic() * 2) % 2 == 0 else "◉"
+            badge_plain = f" {pulse} ON AIR  {elapsed} "
+            badge = f"{BG_BADGE_ON}{BOLD}{C_GREEN}{badge_plain}{RST}"
+
+        lines: list[str] = []
+
+        # ── Top Frame ────────────────────────────────────────────────────────
+        left_hdr = "─[ RX://RADIO ]"
+        right_hdr = f"[{badge_plain}]─"
+        fill_len = max(1, inner - len(left_hdr) - len(right_hdr))
+        top_line = (
+            f"{C_BORDER}┌─[{RST}{BOLD}{C_CYAN} RX://RADIO {RST}{C_BORDER}]"
+            f"{'─' * fill_len}[{RST}{badge}{C_BORDER}]─┐{RST}"
+        )
+        lines.append(top_line)
+
+        # ── Station & Now Playing ────────────────────────────────────────────
+        tag_col = TAG_COLORS.get(self.current.tag, C_BLUE)
+        tag_plain = f"[{self.current.tag}]"
+        now_title = icy_title if icy_title else self.current.tagline
+        toast_active = time.monotonic() < self.toast_until and self.toast
+
+        # Line 1: Station Name + [TAG] + optional toast on right
+        left1_plain = f"  {self.current.name}  {tag_plain}"
+        right1_plain = f"{self.toast}  " if toast_active else f"MPRIS:ON  "
+        max_name = max(12, inner - len(tag_plain) - len(right1_plain) - 6)
+        st_name = trunc(self.current.name, max_name)
+        left1_plain = f"  {st_name}  {tag_plain}"
+        gap1 = max(1, inner - len(left1_plain) - len(right1_plain))
+        right1_col = C_GREEN if toast_active else C_MUTED
+        line1 = (
+            f"  {BOLD}{C_WHITE}{st_name}{RST}  {tag_col}{tag_plain}{RST}"
+            f"{' ' * gap1}{right1_col}{right1_plain}{RST}"
+        )
+        lines.append(self._box_line(line1, len(left1_plain) + gap1 + len(right1_plain), inner))
+
+        # Line 2: Now Playing (ICY metadata)
+        np_prefix = "  ♪ " if icy_title else "  › "
+        np_text = trunc(now_title, inner - len(np_prefix) - 2)
+        np_col = C_CYAN if icy_title else C_DIM
+        line2 = f"{C_PURPLE}{np_prefix}{RST}{np_col}{np_text}{RST}"
+        lines.append(self._box_line(line2, len(np_prefix) + len(np_text), inner))
+
+        # Line 3: Telemetry (Codec, Sample Rate, Bitrate, Buffer, Volume)
+        vol_bar_w = 10 if inner >= 78 else 6
+        buf_bar_w = 8 if inner >= 86 else 5
+        vol_color = C_RED if muted else (C_YELLOW if vol > 100 else C_BLUE)
+        tel_left = f"  {codec} · {sr_str} {ch_str} · {br_str}".replace("  ·", " ·")
+        buf_lbl = f"BUF "
+        buf_val = f" {cache_s:4.1f}s"
+        vol_lbl = f"  VOL "
+        vol_val = f" {int(round(vol)):3d}%"
+        right_tel_len = len(buf_lbl) + buf_bar_w + len(buf_val) + len(vol_lbl) + vol_bar_w + len(vol_val) + 2
+        if len(tel_left) + right_tel_len + 2 <= inner:
+            gap3 = inner - len(tel_left) - right_tel_len
+            line3 = (
+                f"{C_DIM}{tel_left}{RST}{' ' * gap3}"
+                f"{C_MUTED}{buf_lbl}{RST}{bar_meter(cache_s / 12.0, buf_bar_w, C_CYAN)}{C_DIM}{buf_val}{RST}"
+                f"{C_MUTED}{vol_lbl}{RST}{bar_meter(vol / 100.0, vol_bar_w, vol_color)}{C_TEXT}{vol_val}{RST}  "
+            )
+            lines.append(self._box_line(line3, inner, inner))
+        else:
+            compact_tel = f"  {codec} · {br_str} · BUF {cache_s:.1f}s · VOL {int(round(vol))}%"
+            compact_tel = trunc(compact_tel, inner - 1)
+            lines.append(self._box_line(f"{C_DIM}{compact_tel}{RST}", len(compact_tel), inner))
+
+        # Line 4: SDR Tuner Dial
+        dial_s, dial_len = self._render_dial(inner - 4)
+        lines.append(self._box_line(f"  {dial_s}  ", dial_len + 4, inner))
+
+        # Separator before Spectrum
+        spec_label = "─[ SPECTRUM · PIPEWIRE FFT ]" if self.cava.proc else "─[ SIGNAL CARRIER ]"
+        sep_fill = max(0, inner - len(spec_label))
+        lines.append(f"{C_BORDER}├{spec_label}{'─' * sep_fill}┤{RST}")
+
+        # ── Compute vertical budget for Spectrum vs Station list ─────────────
+        two_col = inner >= 74
+        st_rows = (len(self.stations) + 1) // 2 if two_col else len(self.stations)
+        # Fixed rows: header(5) + spec_sep(1) + st_sep(1) + footer(3: sep+keys+bottom) = 10
+        fixed_rows = 10
+        avail = max(6, h - fixed_rows)
+        # Prefer showing all stations + generous spectrum (+1 freq ruler row when tall)
+        max_st_rows = min(st_rows, max(3, avail - 4))
+        spec_budget = max(3, avail - max_st_rows)
+        show_freq_axis = spec_budget >= 6 and inner >= 56
+        spec_h = max(3, min(14, spec_budget - (1 if show_freq_axis else 0)))
+        visible_st_rows = min(st_rows, max(3, avail - spec_h - (1 if show_freq_axis else 0)))
+        extra = avail - visible_st_rows - spec_h - (1 if show_freq_axis else 0)
+        if extra > 0:
+            spec_h = min(16, spec_h + extra)
+
+        # ── Live Spectrum Analyzer ───────────────────────────────────────────
+        bars = self.cava.values
+        peaks = self.cava.peaks
+        n_bars = len(bars)
+        use_double = (n_bars * 2 + 2) <= inner
+        vis_w = n_bars * 2 if use_double else n_bars
+        left_pad = (inner - vis_w) // 2
+        right_pad = inner - left_pad - vis_w
+        pad_l = " " * left_pad
+        pad_r = " " * right_pad
+
+        for r in range(spec_h - 1, -1, -1):
+            col_code = gradient_color(r, spec_h)
+            row_chars: list[str] = [pad_l]
+            for i in range(n_bars):
+                lvl = bars[i] * spec_h
+                pk = peaks[i] * spec_h
+                cell_v = lvl - r
+                if cell_v >= 1.0:
+                    ch = "█"
+                    cell = f"{col_code}{ch}"
+                elif cell_v > 0.0:
+                    idx = max(1, min(8, int(cell_v * 8)))
+                    ch = BLOCKS[idx]
+                    cell = f"{col_code}{ch}"
+                elif 0.0 <= (pk - r) < 1.0 and peaks[i] > 0.06:
+                    cell = f"{C_WHITE}▁"
+                else:
+                    cell = " "
+                row_chars.append(cell + (" " if use_double else ""))
+            row_chars.append(RST + pad_r)
+            lines.append(f"{C_BORDER}│{RST}{''.join(row_chars)}{C_BORDER}│{RST}")
+
+        if show_freq_axis:
+            labels = ["45Hz", "160Hz", "500Hz", "1.6kHz", "5kHz", "14kHz"]
+            axis = [" "] * vis_w
+            for idx_l, lbl in enumerate(labels):
+                pos = int(round(idx_l * (vis_w - len(lbl)) / max(1, len(labels) - 1)))
+                for k, ch in enumerate(lbl):
+                    if 0 <= pos + k < vis_w:
+                        axis[pos + k] = ch
+            axis_line = pad_l + "".join(axis) + pad_r
+            lines.append(f"{C_BORDER}│{RST}{C_MUTED}{axis_line}{RST}{C_BORDER}│{RST}")
+
+        # ── Station Matrix ───────────────────────────────────────────────────
+        st_label = f"─[ PRESETS ({len(self.stations)}) ]"
+        st_sep_fill = max(0, inner - len(st_label))
+        lines.append(f"{C_BORDER}├{st_label}{'─' * st_sep_fill}┤{RST}")
+
+        def fmt_station_cell(idx: int, cell_w: int) -> tuple[str, int]:
+            st = self.stations[idx]
+            is_active = st.key == self.current.key
+            is_cursor = idx == self.cursor
+            num = f"{idx + 1:2d}"
+            marker = "▸" if is_active else ("›" if is_cursor else " ")
+            tag_s = f"[{st.tag}]"
+            # Layout: " ▸ 01 dlf         Deutschlandfunk       [NEWS] "
+            key_w = 10
+            overhead = 1 + 1 + 1 + 2 + 1 + key_w + 1 + len(tag_s) + 2
+            name_w = max(8, cell_w - overhead)
+            k_txt = trunc(st.key, key_w).ljust(key_w)
+            n_txt = trunc(st.name, name_w).ljust(name_w)
+            plain = f" {marker} {num} {k_txt} {n_txt} {tag_s} "
+            if len(plain) > cell_w:
+                plain = trunc(plain, cell_w)
+            pad = " " * max(0, cell_w - len(plain))
+            tcol = TAG_COLORS.get(st.tag, C_BLUE)
+            row_bg = BG_SEL if is_cursor else (BG_ACTIVE if is_active else "")
+            m_col = C_GREEN if is_active else (C_CYAN if is_cursor else C_MUTED)
+            k_col = f"{BOLD}{C_CYAN}" if is_active else (C_WHITE if is_cursor else C_BLUE)
+            n_col = f"{BOLD}{C_WHITE}" if is_active else (C_TEXT if is_cursor else C_DIM)
+            styled = (
+                f"{row_bg} {m_col}{marker}{RST}{row_bg} "
+                f"{C_MUTED}{num}{RST}{row_bg} "
+                f"{k_col}{k_txt}{RST}{row_bg} "
+                f"{n_col}{n_txt}{RST}{row_bg} "
+                f"{tcol}{tag_s}{RST}{row_bg} {pad}{RST}"
+            )
+            return styled, cell_w
+
+        if two_col:
+            col_w = (inner - 1) // 2
+            right_w = inner - 1 - col_w
+            # Scroll window around cursor row if terminal is very short
+            cur_row = self.cursor // 2
+            start_row = max(0, min(st_rows - visible_st_rows, cur_row - visible_st_rows // 2))
+            for r in range(start_row, start_row + visible_st_rows):
+                i_l = r * 2
+                i_r = i_l + 1
+                s_l, _ = fmt_station_cell(i_l, col_w) if i_l < len(self.stations) else (" " * col_w, col_w)
+                s_r, _ = fmt_station_cell(i_r, right_w) if i_r < len(self.stations) else (" " * right_w, right_w)
+                lines.append(f"{C_BORDER}│{RST}{s_l}{C_BORDER}│{RST}{s_r}{C_BORDER}│{RST}")
+        else:
+            start_row = max(0, min(len(self.stations) - visible_st_rows, self.cursor - visible_st_rows // 2))
+            for i in range(start_row, start_row + visible_st_rows):
+                s_row, _ = fmt_station_cell(i, inner)
+                lines.append(f"{C_BORDER}│{RST}{s_row}{C_BORDER}│{RST}")
+
+        # ── Footer Keybinds ──────────────────────────────────────────────────
+        keys = [
+            ("space", "pause"),
+            ("j/k", "select"),
+            ("⏎", "tune"),
+            ("1-9", "preset"),
+            ("n/p", "next/prev"),
+            ("+/-", "vol"),
+            ("m", "mute"),
+            ("b", "bg"),
+            ("q", "quit"),
+        ]
+        f_parts: list[str] = []
+        f_len = 2
+        for k, desc in keys:
+            seg_len = len(k) + 1 + len(desc) + 2
+            if f_len + seg_len > inner - 1:
+                break
+            f_parts.append(f"{BOLD}{C_CYAN}{k}{RST}{C_MUTED}:{desc}{RST}")
+            f_len += seg_len
+        footer_content = "  " + "  ".join(f_parts)
+        lines.append(f"{C_BORDER}├{'─' * inner}┤{RST}")
+        lines.append(self._box_line(footer_content, f_len - 2 if f_parts else 0, inner))
+        lines.append(f"{C_BORDER}└{'─' * inner}┘{RST}")
+
+        return "\x1b[H" + "\r\n".join(lines) + "\x1b[J"
+
+    def run(self) -> None:
+        fd = sys.stdin.fileno()
+        old_tty = termios.tcgetattr(fd)
+
+        def on_winch(_sig: int, _frame: Any) -> None:
+            self._resized = True
+
+        prev_winch = signal.signal(signal.SIGWINCH, on_winch)
+        self.cava.start(self._calc_bars())
+
+        try:
+            tty.setraw(fd)
+            sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[2J")
+            sys.stdout.flush()
+
+            last_t = time.monotonic()
+            while self.running:
+                now = time.monotonic()
+                dt = max(0.001, now - last_t)
+                last_t = now
+
+                if self._resized:
+                    self._resized = False
+                    self.cols, self.rows = shutil.get_terminal_size((100, 30))
+                    self.cava.start(self._calc_bars())
+                    sys.stdout.write("\x1b[2J")
+
+                if not self.client.poll():
+                    # mpv exited externally (e.g. radio stop)
+                    self.detach_on_exit = True
+                    break
+
+                self.client.sync_mpris_title(self.current)
+
+                playing = not bool(self.client.props.get("pause")) and not bool(
+                    self.client.props.get("core-idle")
+                )
+                muted = bool(self.client.props.get("mute"))
+                self.cava.poll(playing=playing, muted=muted, dt=dt)
+
+                frame = self.render()
+                sys.stdout.write(frame)
+                sys.stdout.flush()
+
+                rlist, _, _ = select.select([fd], [], [], 0.036)
+                if rlist:
+                    data = os.read(fd, 32)
+                    self.handle_key(data)
+        finally:
+            self.cava.stop()
+            signal.signal(signal.SIGWINCH, prev_winch)
+            termios.tcsetattr(fd, termios.TCSADRAIN, old_tty)
+            sys.stdout.write("\x1b[?25h\x1b[?1049l")
+            sys.stdout.flush()
+
+
+def cmd_status() -> int:
+    if not mpv_is_alive():
+        print("radio: stopped")
+        return 1
+    st = load_runtime_state() or {}
+    client = MpvClient(IPC_SOCK)
+    if not client.connect(timeout=1.0):
+        print("radio: unreachable")
+        return 1
+    time.sleep(0.15)
+    client.poll()
+    client.close()
+    name = st.get("name") or "Radio"
+    meta = client.props.get("metadata") or {}
+    icy = str(meta.get("icy-title") or "").strip() if isinstance(meta, dict) else ""
+    state = "MUTED" if client.props.get("mute") else ("PAUSED" if client.props.get("pause") else "ON AIR")
+    vol = int(round(float(client.props.get("volume") or 0)))
+    codec = str(client.props.get("audio-codec-name") or "").upper()
+    extra = f" · {icy}" if icy else ""
+    print(f"[{state}] {name}{extra} ({codec} · vol {vol}%)")
+    return 0
+
+
+def cmd_list(stations: list[Station]) -> int:
+    for i, s in enumerate(stations, start=1):
+        tcol = TAG_COLORS.get(s.tag, C_BLUE)
+        print(
+            f" {C_MUTED}{i:2d}{RST}  {BOLD}{C_CYAN}{s.key:<12}{RST}"
+            f" {C_WHITE}{s.name:<24}{RST} {tcol}[{s.tag:<6}]{RST}  {C_DIM}{s.tagline}{RST}"
+        )
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="radio",
+        description="RX://RADIO — Hacker-style terminal radio tuner (mpv + MPRIS + PipeWire FFT)",
+    )
+    parser.add_argument("target", nargs="?", help="station key, number, URL, or command (list|status|stop)")
+    parser.add_argument("-b", "--background", action="store_true", help="start/switch in background (no TUI)")
+    args = parser.parse_args()
+
+    stations = load_stations()
+
+    if args.target == "list":
+        return cmd_list(stations)
+    if args.target == "status":
+        return cmd_status()
+    if args.target == "stop":
+        if stop_mpv():
+            print(f"{C_RED}■{RST} radio stopped")
+        else:
+            print("radio: not running")
+        return 0
+
+    if not shutil.which("mpv"):
+        sys.stderr.write("radio: mpv ist nicht installiert.\n")
+        return 1
+
+    # Determine target station vs reattaching to active background radio
+    running_already = mpv_is_alive()
+    runtime = load_runtime_state() if running_already else None
+    station: Station | None = None
+
+    if args.target:
+        station = resolve_station(args.target, stations)
+        if not station:
+            sys.stderr.write(f"radio: unbekannter Sender '{args.target}'\n")
+            cmd_list(stations)
+            return 1
+    elif runtime:
+        station = Station(
+            runtime.get("key", "custom"),
+            runtime.get("name", "Radio"),
+            runtime.get("url", ""),
+            runtime.get("tag", "RADIO"),
+            runtime.get("tagline", ""),
+        )
+    else:
+        station = load_last_station(stations)
+
+    started_at = time.time()
+    if running_already:
+        client = MpvClient(IPC_SOCK)
+        if not client.connect(timeout=1.5):
+            stop_mpv()
+            running_already = False
+        else:
+            if args.target:
+                client.send("set_property", "force-media-title", station.name)
+                client.send("loadfile", station.url, "replace")
+                client.send("set_property", "pause", False)
+                save_runtime_state(station, int((runtime or {}).get("pid", 0)), started_at)
+                save_last_station(station.key)
+            else:
+                started_at = float((runtime or {}).get("started_at", started_at))
+    if not running_already:
+        spawn_mpv(station)
+        client = MpvClient(IPC_SOCK)
+        if not client.connect(timeout=3.0):
+            sys.stderr.write("radio: konnte mpv IPC nicht verbinden.\n")
+            return 1
+
+    if args.background or not sys.stdin.isatty() or not sys.stdout.isatty():
+        client.close()
+        print(f"{C_GREEN}●{RST} {BOLD}{station.name}{RST} laeuft im Hintergrund (MPRIS aktiv · 'radio' zum Oeffnen, 'radio stop' zum Beenden)")
+        return 0
+
+    tui = RadioTUI(stations, station, client, started_at)
+    tui.run()
+    client.close()
+
+    if tui.detach_on_exit:
+        print(
+            f"{C_GREEN}●{RST} {BOLD}{tui.current.name}{RST} laeuft im Hintergrund weiter "
+            f"{C_DIM}('radio' zum Oeffnen · 'radio stop' zum Beenden){RST}"
+        )
+    else:
+        stop_mpv()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

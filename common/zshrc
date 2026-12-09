@@ -526,17 +526,28 @@ wl-copy-file() {
     fi
 }
 
-radio() {
-    if [[ $# -ne 1 ]]; then
-        echo "Usage: $0 [egofm | dlf]"
-        return 1
-    fi
-    case $1 in
-        egofm) mpv "https://streams.egofm.de/egoRAP-hq" ;;
-        dlf)   mpv "https://st01.sslstream.dlf.de/dlf/01/high/opus/stream.opus?aggregator=web" ;;
-        *)     echo "Usage: $0 [egofm | dlf]" ;;
-    esac
-}
+if (( $+functions[compdef] )); then
+    _radio() {
+        local -a items=(
+            'dlf:Deutschlandfunk (News)'
+            'dlf-kultur:Deutschlandfunk Kultur'
+            'dlf-nova:Deutschlandfunk Nova'
+            'egofm:egoRAP (Hip-Hop)'
+            'egofm-main:egoFM (Indie)'
+            'fm4:ORF FM4 (Alt/Electro)'
+            'bytefm:ByteFM (Indie)'
+            'fip:Radio France FIP (Eclectic)'
+            'defcon:SomaFM DEF CON (Hacker)'
+            'groove:SomaFM Groove Salad (Chill)'
+            'drone:SomaFM Drone Zone (Focus)'
+            'list:Sender anzeigen'
+            'status:Aktuellen Status anzeigen'
+            'stop:Radio stoppen'
+        )
+        _describe 'radio' items
+    }
+    compdef _radio radio
+fi
 
 ulimitall() {
     ulimit -c unlimited

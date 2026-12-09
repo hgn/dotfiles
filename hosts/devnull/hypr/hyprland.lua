@@ -69,6 +69,7 @@ hl.config({
             inactive_border = "rgba(41486866)",
         },
         resize_on_border = true,
+        no_focus_fallback = true,
         -- scrolling columns: full width on workspaces 1..3; SUPER+R toggles 100% <-> 50%
         layout = "scrolling",
     },
@@ -77,6 +78,7 @@ hl.config({
         column_width = 0.94,
         explicit_column_widths = "0.5, 1.0",
         fullscreen_on_one_column = false,
+        wrap_focus = false,
     },
 
     master = {
@@ -189,7 +191,7 @@ local function grad(colors, angle) return { colors = colors, angle = angle or 45
 local NONE = "rgba(00000000)"
 
 local BASE = {
-    general = { gaps_in = 5, gaps_out = 10, border_size = 2,
+    general = { gaps_in = 5, gaps_out = 10, border_size = 2, no_focus_fallback = true,
                 col = { active_border = "rgba(7aa2f7ff)", inactive_border = "rgba(41486866)" } },
     scrolling = { column_width = 0.94 },
     decoration = {

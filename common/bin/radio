@@ -121,6 +121,13 @@ BUILTIN_STATIONS: list[Station] = [
         "FOCUS",
         "Atmospheric Deep Space Focus",
     ),
+    Station(
+        "lofi",
+        "Lo-Fi Beats Radio",
+        "https://play.streamafrica.net/lofiradio",
+        "LOFI",
+        "Lo-Fi Hip-Hop Beats to Code · 192k",
+    ),
 ]
 
 UID = os.getuid()
@@ -172,6 +179,7 @@ TAG_COLORS = {
     "HACKER": C_GREEN,
     "CHILL": C_CYAN,
     "FOCUS": C_PURPLE,
+    "LOFI": C_PURPLE,
     "URL": C_BLUE,
 }
 

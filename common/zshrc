@@ -540,6 +540,7 @@ if (( $+functions[compdef] )); then
             'defcon:SomaFM DEF CON (Hacker)'
             'groove:SomaFM Groove Salad (Chill)'
             'drone:SomaFM Drone Zone (Focus)'
+            'lofi:Lo-Fi Beats Radio (192k)'
             'list:Sender anzeigen'
             'status:Aktuellen Status anzeigen'
             'stop:Radio stoppen'

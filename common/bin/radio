@@ -19,6 +19,7 @@ import argparse
 import json
 import math
 import os
+import random
 import select
 import shutil
 import signal
@@ -27,11 +28,14 @@ import subprocess
 import sys
 import tempfile
 import termios
+import threading
 import time
 import tty
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 
 @dataclass(frozen=True)
@@ -41,6 +45,7 @@ class Station:
     url: str
     tag: str
     tagline: str
+    quality: str = "LIVE"
 
 
 BUILTIN_STATIONS: list[Station] = [
@@ -49,21 +54,24 @@ BUILTIN_STATIONS: list[Station] = [
         "Deutschlandfunk",
         "https://st01.sslstream.dlf.de/dlf/01/high/opus/stream.opus?aggregator=web",
         "NEWS",
-        "Alles von Relevanz · Opus",
+        "Alles von Relevanz",
+        "OPUS 64k",
     ),
     Station(
         "dlf-kultur",
         "Deutschlandfunk Kultur",
         "https://st02.sslstream.dlf.de/dlf/02/high/opus/stream.opus?aggregator=web",
         "KULTUR",
-        "Das Feuilleton im Radio · Opus",
+        "Das Feuilleton im Radio",
+        "OPUS 64k",
     ),
     Station(
         "dlf-nova",
         "Deutschlandfunk Nova",
         "https://st03.sslstream.dlf.de/dlf/03/high/opus/stream.opus?aggregator=web",
         "WISSEN",
-        "Pop, Politik & Wissen · Opus",
+        "Pop, Politik & Wissen",
+        "OPUS 64k",
     ),
     Station(
         "egofm",
@@ -71,6 +79,7 @@ BUILTIN_STATIONS: list[Station] = [
         "https://streams.egofm.de/egoRAP-hq",
         "HIPHOP",
         "egoFM Rap & Hip-Hop Stream",
+        "MP3 128k",
     ),
     Station(
         "egofm-main",
@@ -78,13 +87,15 @@ BUILTIN_STATIONS: list[Station] = [
         "https://streams.egofm.de/egoFM-hq",
         "INDIE",
         "Das Radio fuer Musikentdecker",
+        "MP3 128k",
     ),
     Station(
         "fm4",
         "ORF FM4",
         "https://orf-live.ors-shoutcast.at/fm4-q2a",
         "ALT",
-        "You're at home, baby · 192k",
+        "You're at home, baby",
+        "MP3 192k",
     ),
     Station(
         "bytefm",
@@ -92,13 +103,15 @@ BUILTIN_STATIONS: list[Station] = [
         "https://uplink.byte.fm/bytefm-main/mp3-128/",
         "INDIE",
         "Handverlesene Musikmoderation",
+        "MP3 128k",
     ),
     Station(
         "fip",
         "Radio France FIP",
         "https://icecast.radiofrance.fr/fip-hifi.aac",
         "JAZZ",
-        "Eclectic Hi-Fi · Paris 192k",
+        "Eclectic Hi-Fi · Paris",
+        "AAC 192k",
     ),
     Station(
         "defcon",
@@ -106,6 +119,7 @@ BUILTIN_STATIONS: list[Station] = [
         "https://ice6.somafm.com/defcon-128-aac",
         "HACKER",
         "Music for Hacking · SomaFM",
+        "AAC 128k",
     ),
     Station(
         "groove",
@@ -113,6 +127,7 @@ BUILTIN_STATIONS: list[Station] = [
         "https://ice6.somafm.com/groovesalad-128-aac",
         "CHILL",
         "Ambient & Downtempo Beats",
+        "AAC 128k",
     ),
     Station(
         "drone",
@@ -120,13 +135,15 @@ BUILTIN_STATIONS: list[Station] = [
         "https://ice6.somafm.com/dronezone-128-aac",
         "FOCUS",
         "Atmospheric Deep Space Focus",
+        "AAC 128k",
     ),
     Station(
         "lofi",
         "Lo-Fi Beats Radio",
         "https://play.streamafrica.net/lofiradio",
         "LOFI",
-        "Lo-Fi Hip-Hop Beats to Code · 192k",
+        "Lo-Fi Hip-Hop Beats to Code",
+        "MP3 192k",
     ),
 ]
 
@@ -194,6 +211,23 @@ SPEC_GRADIENT = [
 ]
 
 BLOCKS = " ▁▂▃▄▅▆▇█"
+
+SIGNOFFS = [
+    "signal faded out. stay slow, stay sharp.",
+    "tape stopped — coffee's still warm.",
+    "off air. rain on the window, quiet on the wire.",
+    "carrier dropped. keep the flow, lose the noise.",
+    "needle lifted. back to the hum of the terminal.",
+    "frequency parked. breathe in, ship clean.",
+    "static cleared — enjoy the silence between tracks.",
+    "transceiver idle. good code likes calm nights.",
+    "dial turned down. take a sip, stretch your shoulders.",
+    "signing off — see you on the next wavelength.",
+]
+
+
+def print_signoff() -> None:
+    print(f"{C_PURPLE}◇{RST} {C_DIM}{random.choice(SIGNOFFS)}{RST}")
 
 
 def load_stations() -> list[Station]:
@@ -666,6 +700,96 @@ def bar_meter(frac: float, width: int, fill_color: str) -> str:
     return f"{fill_color}{'█' * filled}{C_BORDER}{'░' * (width - filled)}{RST}"
 
 
+def station_endpoint(url: str) -> tuple[str, int] | None:
+    try:
+        parsed = urlparse(url)
+        host = parsed.hostname
+        if not host:
+            return None
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        return host, port
+    except Exception:
+        return None
+
+
+def tcp_rtt_ms(host: str, port: int, timeout: float = 1.5) -> float | None:
+    """Measure pure TCP SYN->SYN-ACK RTT (ms), excluding DNS lookup."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return None
+    for family, socktype, proto, _, sockaddr in infos:
+        s = socket.socket(family, socktype, proto)
+        s.settimeout(timeout)
+        try:
+            t0 = time.monotonic()
+            s.connect(sockaddr)
+            return (time.monotonic() - t0) * 1000.0
+        except OSError:
+            continue
+        finally:
+            try:
+                s.close()
+            except OSError:
+                pass
+    return None
+
+
+class HostPinger:
+    """Asynchronous TCP RTT probe for all unique station hosts."""
+
+    def __init__(self, stations: list[Station], interval: float = 30.0) -> None:
+        self.interval = interval
+        self._endpoints: list[tuple[str, int]] = []
+        seen: set[str] = set()
+        for s in stations:
+            ep = station_endpoint(s.url)
+            if ep and ep[0] not in seen:
+                seen.add(ep[0])
+                self._endpoints.append(ep)
+        self._lock = threading.Lock()
+        self._rtt: dict[str, float | None] = {}
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._loop, name="radio-ping", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _probe_all(self) -> None:
+        if not self._endpoints:
+            return
+        with ThreadPoolExecutor(max_workers=min(8, len(self._endpoints))) as pool:
+            futs = {pool.submit(tcp_rtt_ms, h, p): h for h, p in self._endpoints}
+            for fut, host in futs.items():
+                if self._stop.is_set():
+                    break
+                try:
+                    ms = fut.result()
+                except Exception:
+                    ms = None
+                with self._lock:
+                    self._rtt[host] = ms
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            self._probe_all()
+            self._stop.wait(self.interval)
+
+    def get(self, url: str) -> tuple[bool, float | None]:
+        """Returns (probed, rtt_ms)."""
+        ep = station_endpoint(url)
+        if not ep:
+            return True, None
+        with self._lock:
+            if ep[0] not in self._rtt:
+                return False, None
+            return True, self._rtt[ep[0]]
+
+
 class RadioTUI:
     def __init__(self, stations: list[Station], station: Station, client: MpvClient, started_at: float) -> None:
         self.stations = stations
@@ -679,6 +803,8 @@ class RadioTUI:
         self.toast_until = 0.0
         self.cols, self.rows = shutil.get_terminal_size((100, 30))
         self.cava = CavaFeed(self._calc_bars())
+        self.pinger = HostPinger(stations)
+        self.live_quality: dict[str, str] = {}
         self._resized = False
 
     def _calc_bars(self) -> int:
@@ -909,17 +1035,16 @@ class RadioTUI:
         lines.append(f"{C_BORDER}├{spec_label}{'─' * sep_fill}┤{RST}")
 
         # ── Compute vertical budget for Spectrum vs Station list ─────────────
-        two_col = inner >= 74
-        st_rows = (len(self.stations) + 1) // 2 if two_col else len(self.stations)
+        st_rows = len(self.stations)
         # Fixed rows: header(5) + spec_sep(1) + st_sep(1) + footer(3: sep+keys+bottom) = 10
         fixed_rows = 10
         avail = max(6, h - fixed_rows)
         # Prefer showing all stations + generous spectrum (+1 freq ruler row when tall)
-        max_st_rows = min(st_rows, max(3, avail - 4))
+        max_st_rows = min(st_rows, max(4, avail - 5))
         spec_budget = max(3, avail - max_st_rows)
         show_freq_axis = spec_budget >= 6 and inner >= 56
         spec_h = max(3, min(14, spec_budget - (1 if show_freq_axis else 0)))
-        visible_st_rows = min(st_rows, max(3, avail - spec_h - (1 if show_freq_axis else 0)))
+        visible_st_rows = min(st_rows, max(4, avail - spec_h - (1 if show_freq_axis else 0)))
         extra = avail - visible_st_rows - spec_h - (1 if show_freq_axis else 0)
         if extra > 0:
             spec_h = min(16, spec_h + extra)
@@ -968,59 +1093,91 @@ class RadioTUI:
             axis_line = pad_l + "".join(axis) + pad_r
             lines.append(f"{C_BORDER}│{RST}{C_MUTED}{axis_line}{RST}{C_BORDER}│{RST}")
 
-        # ── Station Matrix ───────────────────────────────────────────────────
-        st_label = f"─[ PRESETS ({len(self.stations)}) ]"
+        # Update live measured quality for the active station
+        if codec and codec != "—":
+            q_br = ""
+            if isinstance(bitrate, (int, float)) and bitrate > 0:
+                q_br = f" {int(round(bitrate / 1000.0))}k"
+            elif icy_br:
+                q_br = f" {icy_br}k"
+            self.live_quality[self.current.key] = f"{codec}{q_br}"
+
+        # ── Station List (single column for effortless j/k navigation) ───────
+        st_label = f"─[ PRESETS ({len(self.stations)}) · QUALITY · GENRE · RTT ]" if inner >= 72 else f"─[ PRESETS ({len(self.stations)}) ]"
         st_sep_fill = max(0, inner - len(st_label))
         lines.append(f"{C_BORDER}├{st_label}{'─' * st_sep_fill}┤{RST}")
 
-        def fmt_station_cell(idx: int, cell_w: int) -> tuple[str, int]:
+        def fmt_station_row(idx: int, cell_w: int) -> str:
             st = self.stations[idx]
             is_active = st.key == self.current.key
             is_cursor = idx == self.cursor
             num = f"{idx + 1:2d}"
             marker = "▸" if is_active else ("›" if is_cursor else " ")
-            tag_s = f"[{st.tag}]"
-            # Layout: " ▸ 01 dlf         Deutschlandfunk       [NEWS] "
-            key_w = 10
-            overhead = 1 + 1 + 1 + 2 + 1 + key_w + 1 + len(tag_s) + 2
-            name_w = max(8, cell_w - overhead)
-            k_txt = trunc(st.key, key_w).ljust(key_w)
-            n_txt = trunc(st.name, name_w).ljust(name_w)
-            plain = f" {marker} {num} {k_txt} {n_txt} {tag_s} "
-            if len(plain) > cell_w:
-                plain = trunc(plain, cell_w)
-            pad = " " * max(0, cell_w - len(plain))
+            genre_s = f"{st.tag:<6}"
+            key_w = 11
             tcol = TAG_COLORS.get(st.tag, C_BLUE)
             row_bg = BG_SEL if is_cursor else (BG_ACTIVE if is_active else "")
             m_col = C_GREEN if is_active else (C_CYAN if is_cursor else C_MUTED)
             k_col = f"{BOLD}{C_CYAN}" if is_active else (C_WHITE if is_cursor else C_BLUE)
             n_col = f"{BOLD}{C_WHITE}" if is_active else (C_TEXT if is_cursor else C_DIM)
-            styled = (
-                f"{row_bg} {m_col}{marker}{RST}{row_bg} "
-                f"{C_MUTED}{num}{RST}{row_bg} "
-                f"{k_col}{k_txt}{RST}{row_bg} "
-                f"{n_col}{n_txt}{RST}{row_bg} "
-                f"{tcol}{tag_s}{RST}{row_bg} {pad}{RST}"
-            )
-            return styled, cell_w
 
-        if two_col:
-            col_w = (inner - 1) // 2
-            right_w = inner - 1 - col_w
-            # Scroll window around cursor row if terminal is very short
-            cur_row = self.cursor // 2
-            start_row = max(0, min(st_rows - visible_st_rows, cur_row - visible_st_rows // 2))
-            for r in range(start_row, start_row + visible_st_rows):
-                i_l = r * 2
-                i_r = i_l + 1
-                s_l, _ = fmt_station_cell(i_l, col_w) if i_l < len(self.stations) else (" " * col_w, col_w)
-                s_r, _ = fmt_station_cell(i_r, right_w) if i_r < len(self.stations) else (" " * right_w, right_w)
-                lines.append(f"{C_BORDER}│{RST}{s_l}{C_BORDER}│{RST}{s_r}{C_BORDER}│{RST}")
-        else:
-            start_row = max(0, min(len(self.stations) - visible_st_rows, self.cursor - visible_st_rows // 2))
-            for i in range(start_row, start_row + visible_st_rows):
-                s_row, _ = fmt_station_cell(i, inner)
-                lines.append(f"{C_BORDER}│{RST}{s_row}{C_BORDER}│{RST}")
+            qual_s = trunc(self.live_quality.get(st.key, st.quality), 9).ljust(9)
+            probed, ms = self.pinger.get(st.url)
+            if not probed:
+                rtt_s, rtt_col = "  (···)", C_MUTED
+            elif ms is None:
+                rtt_s, rtt_col = "  (n/a)", C_RED
+            else:
+                ms_i = int(round(ms))
+                raw_rtt = f"({ms_i}ms)" if ms_i < 10000 else "(>9.9s)"
+                rtt_s = raw_rtt.rjust(7)
+                rtt_col = C_GREEN if ms < 40 else (C_YELLOW if ms < 120 else C_RED)
+
+            k_txt = trunc(st.key, key_w).ljust(key_w)
+            # Prefix: " ▸  1  dlf         " = 21
+            show_metrics = cell_w >= 72
+            # Metrics: "  OPUS 64k   NEWS  " = 19, right RTT: " (21ms) " = 8 -> total 27 + 2 gap = 29
+            # Compact: right genre "  NEWS  " = 9
+            if show_metrics:
+                rem = max(8, cell_w - 21 - 29)
+                if cell_w >= 96:
+                    name_w = min(23, max(14, rem // 2))
+                    desc_w = min(30, max(0, rem - name_w - 2))
+                    n_txt = trunc(st.name, name_w).ljust(name_w)
+                    d_txt = trunc(st.tagline, desc_w).ljust(desc_w)
+                    mid = f"{n_col}{n_txt}{RST}{row_bg}  {C_MUTED}{d_txt}{RST}{row_bg}"
+                    left_w = 21 + name_w + 2 + desc_w
+                else:
+                    name_w = min(23, rem)
+                    n_txt = trunc(st.name, name_w).ljust(name_w)
+                    mid = f"{n_col}{n_txt}{RST}{row_bg}"
+                    left_w = 21 + name_w
+                # Quality + Genre tucked directly to the left; Ping flush right
+                # "  " + qual(9) + "  " + genre(6) = 19; right = "  " + rtt(7) + " " = 10
+                gap = max(2, cell_w - left_w - 19 - 8)
+                return (
+                    f"{row_bg} {m_col}{marker}{RST}{row_bg}  "
+                    f"{C_MUTED}{num}{RST}{row_bg}  "
+                    f"{k_col}{k_txt}{RST}{row_bg}  "
+                    f"{mid}"
+                    f"  {C_DIM}{qual_s}{RST}{row_bg}"
+                    f"  {tcol}{genre_s}{RST}{row_bg}"
+                    f"{' ' * gap}{rtt_col}{rtt_s}{RST}{row_bg} {RST}"
+                )
+            rem = max(8, cell_w - 21 - 9)
+            n_txt = trunc(st.name, rem).ljust(rem)
+            pad = " " * max(0, cell_w - (21 + rem + 9))
+            return (
+                f"{row_bg} {m_col}{marker}{RST}{row_bg}  "
+                f"{C_MUTED}{num}{RST}{row_bg}  "
+                f"{k_col}{k_txt}{RST}{row_bg}  "
+                f"{n_col}{n_txt}{RST}{row_bg}"
+                f"  {tcol}{genre_s}{RST}{row_bg}{pad} {RST}"
+            )
+
+        start_row = max(0, min(len(self.stations) - visible_st_rows, self.cursor - visible_st_rows // 2))
+        for i in range(start_row, start_row + visible_st_rows):
+            lines.append(f"{C_BORDER}│{RST}{fmt_station_row(i, inner)}{C_BORDER}│{RST}")
 
         # ── Footer Keybinds ──────────────────────────────────────────────────
         keys = [
@@ -1058,6 +1215,7 @@ class RadioTUI:
 
         prev_winch = signal.signal(signal.SIGWINCH, on_winch)
         self.cava.start(self._calc_bars())
+        self.pinger.start()
 
         try:
             tty.setraw(fd)
@@ -1098,6 +1256,7 @@ class RadioTUI:
                     data = os.read(fd, 32)
                     self.handle_key(data)
         finally:
+            self.pinger.stop()
             self.cava.stop()
             signal.signal(signal.SIGWINCH, prev_winch)
             termios.tcsetattr(fd, termios.TCSADRAIN, old_tty)
@@ -1133,7 +1292,7 @@ def cmd_list(stations: list[Station]) -> int:
         tcol = TAG_COLORS.get(s.tag, C_BLUE)
         print(
             f" {C_MUTED}{i:2d}{RST}  {BOLD}{C_CYAN}{s.key:<12}{RST}"
-            f" {C_WHITE}{s.name:<24}{RST} {tcol}[{s.tag:<6}]{RST}  {C_DIM}{s.tagline}{RST}"
+            f" {C_WHITE}{s.name:<24}{RST} {C_DIM}{s.quality:<9}{RST}  {tcol}{s.tag:<6}{RST}  {C_DIM}{s.tagline}{RST}"
         )
     return 0
 
@@ -1155,7 +1314,7 @@ def main() -> int:
         return cmd_status()
     if args.target == "stop":
         if stop_mpv():
-            print(f"{C_RED}■{RST} radio stopped")
+            print_signoff()
         else:
             print("radio: not running")
         return 0
@@ -1224,6 +1383,7 @@ def main() -> int:
         )
     else:
         stop_mpv()
+        print_signoff()
     return 0
 
 

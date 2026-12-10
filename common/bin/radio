@@ -11,11 +11,15 @@ Usage:
   radio stop             Stop running radio
   radio status           Print current playback status
   radio list             List available stations
+  radio --weather-place NAME   Set the location for the weather section (w toggles it)
 """
 
 from __future__ import annotations
 
 import argparse
+import collections
+import datetime
+import http.client
 import json
 import math
 import os
@@ -31,11 +35,13 @@ import termios
 import threading
 import time
 import tty
+import unicodedata
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 
 @dataclass(frozen=True)
@@ -152,6 +158,22 @@ RUNTIME_DIR = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/radio-{UID}")
 IPC_SOCK = RUNTIME_DIR / "radio-mpv.sock"
 STATE_FILE = RUNTIME_DIR / "radio-state.json"
 CACHE_LAST = Path.home() / ".cache" / "radio-last"
+THEME_FILE = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "radio" / "theme"
+CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "radio"
+CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "radio"
+WEATHER_CONF = CONFIG_DIR / "weather"
+WEATHER_VIEW_FILE = CONFIG_DIR / "weather-view"
+VIEW_FILE = CONFIG_DIR / "view"
+ICONS_FILE = CONFIG_DIR / "icons"
+TRACKLOG_FILE = (
+    Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+    / "radio" / "tracklog.json"
+)
+TRACKLOG_MAX = 50
+WEATHER_CACHE = CACHE_DIR / "weather.json"
+WEATHER_PLACE_CACHE = CACHE_DIR / "weather-place.json"
+FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 USER_STATIONS = Path.home() / ".config" / "radio" / "stations.conf"
 
 # Tokyo Night truecolor palette
@@ -200,17 +222,131 @@ TAG_COLORS = {
     "URL": C_BLUE,
 }
 
-# Spectrum vertical gradient (bottom -> top)
-SPEC_GRADIENT = [
-    (65, 166, 181),   # teal
-    (125, 207, 255),  # cyan
-    (122, 162, 247),  # blue
-    (157, 124, 216),  # violet
-    (187, 154, 247),  # purple
-    (247, 118, 142),  # coral-red peak
-]
+# Spectrum palettes: name -> (gradient stops bottom -> top, peak marker color).
+# The first entry is the default.
+PALETTES = {
+    "tokyo": (
+        [(65, 166, 181), (125, 207, 255), (122, 162, 247), (157, 124, 216), (187, 154, 247),
+         (247, 118, 142)],
+        (240, 244, 255),
+    ),
+    "phosphor": (
+        [(10, 80, 30), (20, 140, 50), (51, 220, 80), (130, 255, 120), (200, 255, 190)],
+        (220, 255, 210),
+    ),
+    "amber": (
+        [(90, 40, 0), (170, 90, 0), (255, 176, 0), (255, 204, 80), (255, 230, 150)],
+        (255, 240, 190),
+    ),
+    "synthwave": (
+        [(60, 220, 255), (120, 120, 255), (190, 80, 240), (255, 60, 190), (255, 110, 150)],
+        (255, 240, 120),
+    ),
+    "fire": (
+        [(110, 10, 10), (200, 30, 20), (255, 110, 0), (255, 190, 30), (255, 245, 200)],
+        (255, 255, 235),
+    ),
+    "ice": (
+        [(15, 40, 110), (30, 90, 180), (70, 160, 225), (150, 215, 245), (240, 250, 255)],
+        (255, 255, 255),
+    ),
+    "spectral": (
+        [(70, 130, 200), (60, 180, 170), (140, 200, 90), (240, 200, 70), (240, 120, 70),
+         (220, 70, 110)],
+        (240, 244, 255),
+    ),
+    "nord": (
+        [(94, 129, 172), (129, 161, 193), (136, 192, 208), (143, 188, 187), (163, 190, 140),
+         (235, 203, 139)],
+        (236, 239, 244),
+    ),
+}
+DEFAULT_THEME = next(iter(PALETTES))
 
 BLOCKS = " ▁▂▃▄▅▆▇█"
+
+VIEWS = ("bars", "waterfall", "split", "log")
+DEFAULT_VIEW = "split"
+SPLIT_BARS_SHARE = 0.3
+WF_SPAN = 1.5  # seconds of history the waterfall aims to show
+WF_MAX_STEPS = 80
+LOOP_HZ = 26  # nominal main loop rate (0.036 s select timeout plus render time)
+WF_GAMMA = 0.6  # below 1 lifts quiet detail
+WF_FLOOR = (14, 15, 22)  # silence: near the Tokyo Night background
+WF_LEVELS = 64
+SPARK = BLOCKS[1:]
+
+WEATHER_ROWS = 7  # separator + 6 content rows
+WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+COMPASS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+# WMO weather interpretation codes -> (codes, icon kind, text)
+WMO_GROUPS = [
+    ((0,), "sun", "Clear"),
+    ((1,), "sun", "Mostly clear"),
+    ((2,), "partly", "Partly cloudy"),
+    ((3,), "cloud", "Overcast"),
+    ((45, 48), "fog", "Fog"),
+    ((51, 53, 55), "drizzle", "Drizzle"),
+    ((56, 57), "drizzle", "Freezing drizzle"),
+    ((61, 63, 65), "rain", "Rain"),
+    ((66, 67), "rain", "Freezing rain"),
+    ((71, 73, 75, 77), "snow", "Snow"),
+    ((80, 81, 82), "rain", "Showers"),
+    ((85, 86), "snow", "Snow showers"),
+    ((95, 96, 99), "storm", "Thunderstorm"),
+]
+# Icon sets: kind -> glyph. The nerd set needs a Nerd Font (nf-weather, U+E300 range); the
+# unicode set is the plain fallback. Precipitation kinds ("p-*") prefix the chance figures.
+ICON_SETS = {
+    "nerd": {
+        "sun": "\ue30d", "partly": "\ue302", "cloud": "\ue312", "fog": "\ue313",
+        "drizzle": "\ue31b", "rain": "\ue319", "snow": "\ue31a", "storm": "\ue31d",
+        "p-rain": "\ue319", "p-snow": "\ue31a", "p-sun": "\ue30d", "p-cloud": "\ue312",
+    },
+    "unicode": {
+        "sun": "☀", "partly": "☼", "cloud": "☁", "fog": "≋",
+        "drizzle": "∴", "rain": "☂", "snow": "❄", "storm": "↯",
+        "p-rain": "☂", "p-snow": "❄", "p-sun": "☀", "p-cloud": "☁",
+    },
+}
+DEFAULT_ICONS = "nerd"
+# Fixed semantic colors, independent of the spectrum palette; a p-* kind shares its color with
+# the weather it announces (the unicode p-sun and p-cloud keep the sun and cloud look).
+_ICON_RGB = {
+    "sun": (255, 200, 64), "partly": (255, 200, 64), "cloud": (150, 160, 184),
+    "fog": (130, 140, 166), "drizzle": (96, 180, 255), "rain": (58, 150, 255),
+    "snow": (205, 232, 255), "storm": (187, 154, 247),
+}
+ICON_COLORS = {k: fg(*rgb) for k, rgb in _ICON_RGB.items()}
+ICON_COLORS.update({"p-rain": ICON_COLORS["rain"], "p-snow": ICON_COLORS["snow"]})
+ICON_COLORS_BY_SET = {
+    "nerd": {"p-sun": ICON_COLORS["rain"], "p-cloud": ICON_COLORS["rain"]},
+    "unicode": {"p-sun": ICON_COLORS["sun"], "p-cloud": ICON_COLORS["cloud"]},
+}
+ICON_STATE = {"set": DEFAULT_ICONS}
+
+
+def icon(kind):
+    """(color, glyph) of an icon kind in the active icon set."""
+    name = ICON_STATE["set"]
+    color = ICON_COLORS_BY_SET[name].get(kind) or ICON_COLORS[kind]
+    return color, ICON_SETS[name][kind]
+
+
+SNOW_CODES = frozenset((71, 73, 75, 77, 85, 86))
+RAIN_CODES = frozenset((51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99))
+CLEAR_CODES = frozenset((0, 1, 2))
+# Beaufort-inspired wind scale: (lower bound km/h, color); the index doubles as gauge fill
+WIND_GAUGE_CELLS = 5
+WIND_SCALE = (
+    (0, fg(130, 214, 140)),    # calm
+    (6, fg(190, 214, 100)),    # light
+    (20, fg(235, 200, 90)),    # moderate / fresh
+    (39, fg(240, 150, 70)),    # strong
+    (62, fg(240, 90, 90)),     # gale
+    (89, fg(214, 110, 235)),   # storm
+)
+WMO = {c: (kind, txt) for codes, kind, txt in WMO_GROUPS for c in codes}
 
 SIGNOFFS = [
     "signal faded out. stay slow, stay sharp.",
@@ -297,6 +433,88 @@ def load_last_station(stations: list[Station]) -> Station:
     except OSError:
         pass
     return stations[0]
+
+
+def save_theme(name: str) -> None:
+    try:
+        THEME_FILE.parent.mkdir(parents=True, exist_ok=True)
+        THEME_FILE.write_text(name + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def load_theme():
+    try:
+        name = THEME_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return DEFAULT_THEME
+    return name if name in PALETTES else DEFAULT_THEME
+
+
+def save_view(name):
+    try:
+        VIEW_FILE.parent.mkdir(parents=True, exist_ok=True)
+        VIEW_FILE.write_text(name + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def load_view():
+    try:
+        name = VIEW_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return DEFAULT_VIEW
+    return name if name in VIEWS else DEFAULT_VIEW
+
+
+def save_icons(name):
+    try:
+        ICONS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        ICONS_FILE.write_text(name + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def load_icons():
+    try:
+        name = ICONS_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return DEFAULT_ICONS
+    return name if name in ICON_SETS else DEFAULT_ICONS
+
+
+def load_weather_view():
+    try:
+        return WEATHER_VIEW_FILE.read_text(encoding="utf-8").strip() != "off"
+    except OSError:
+        return True
+
+
+def load_tracklog():
+    """Per station key a newest-first list of {"t": epoch seconds, "title": str}."""
+    data = read_json_file(TRACKLOG_FILE)
+    if not isinstance(data, dict):
+        return {}
+    log = {}
+    for key, entries in data.items():
+        if isinstance(entries, list):
+            good = [e for e in entries if isinstance(e, dict)
+                    and isinstance(e.get("t"), (int, float)) and isinstance(e.get("title"), str)]
+            log[key] = good[:TRACKLOG_MAX]
+    return log
+
+
+def save_weather_view(visible):
+    try:
+        WEATHER_VIEW_FILE.parent.mkdir(parents=True, exist_ok=True)
+        WEATHER_VIEW_FILE.write_text(("on" if visible else "off") + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def save_weather_place(name):
+    WEATHER_CONF.parent.mkdir(parents=True, exist_ok=True)
+    WEATHER_CONF.write_text(f"place = {name}\n", encoding="utf-8")
 
 
 def save_runtime_state(station: Station, pid: int, started_at: float) -> None:
@@ -540,12 +758,37 @@ class CavaFeed:
         self.peaks: list[float] = [0.0] * self.bars
         self._buf = b""
         self.available = shutil.which("cava") is not None
+        self._retry_at = 0.0
+        self.raw = False  # no monstercat smearing: the waterfall needs distinct bands
+
+    def set_raw(self, raw):
+        """Select the smoothing profile; True when a running cava has to be restarted."""
+        changed = raw != self.raw
+        self.raw = raw
+        return changed and self.proc is not None
+
+    @staticmethod
+    def _monitor_source() -> str:
+        """Monitor of the default sink (what is played), not the default mic."""
+        try:
+            out = subprocess.run(
+                ["pactl", "get-default-sink"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                env={**os.environ, "LC_ALL": "C"},
+            )
+        except (OSError, subprocess.SubprocessError):
+            return "auto"
+        sink = out.stdout.strip()
+        return f"{sink}.monitor" if out.returncode == 0 and sink else "auto"
 
     def start(self, bars: int) -> None:
         self.stop()
         self.bars = max(12, min(160, bars))
         self.values = [0.0] * self.bars
         self.peaks = [0.0] * self.bars
+        self._retry_at = time.monotonic() + 3.0
         if not self.available:
             return
         conf = (
@@ -558,16 +801,19 @@ class CavaFeed:
             "higher_cutoff_freq = 14000\n"
             "[input]\n"
             "method = pipewire\n"
-            "source = auto\n"
+            f"source = {self._monitor_source()}\n"
             "[output]\n"
+            # mono: cava rejects odd bar counts in stereo, and mono runs low to high left to right
+            "channels = mono\n"
+            "mono_option = average\n"
             "method = raw\n"
             "raw_target = /dev/stdout\n"
             "data_format = ascii\n"
             "ascii_max_range = 100\n"
             "[smoothing]\n"
-            "monstercat = 1\n"
+            f"monstercat = {0 if self.raw else 1}\n"
             "waves = 0\n"
-            "noise_reduction = 55\n"
+            f"noise_reduction = {35 if self.raw else 55}\n"
         )
         try:
             tf = tempfile.NamedTemporaryFile(
@@ -589,6 +835,10 @@ class CavaFeed:
 
     def poll(self, playing: bool, muted: bool, dt: float) -> None:
         got_frame = False
+        if self.proc and self.proc.poll() is not None:
+            self.stop()  # cava died: reap it so the synth fallback takes over
+        if not self.proc and self.available and time.monotonic() >= self._retry_at:
+            self.start(self.bars)
         if self.proc and self.proc.stdout:
             while True:
                 try:
@@ -662,14 +912,211 @@ class CavaFeed:
             self.conf_path = None
 
 
+def read_weather_conf():
+    """Parse `key = value` lines of the weather config; keys are lowercased."""
+    conf = {}
+    try:
+        text = WEATHER_CONF.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return conf
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, _, value = line.partition("=")
+            conf[key.strip().lower()] = value.strip()
+    return conf
+
+
+def read_json_file(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def write_json_file(path, obj):
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(obj), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
+def http_get_json(url, params):
+    req = urllib.request.Request(f"{url}?{urlencode(params)}", headers={"User-Agent": "radio-tui"})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def weather_location(conf):
+    """Return {lat, lon, name} from explicit coordinates or a (cached) geocoded place."""
+    if "lat" in conf and "lon" in conf:
+        lat, lon = float(conf["lat"]), float(conf["lon"])
+        return {"lat": lat, "lon": lon, "name": conf.get("name") or f"{lat:.2f},{lon:.2f}"}
+    place = conf["place"]
+    cached = read_json_file(WEATHER_PLACE_CACHE)
+    if isinstance(cached, dict) and cached.get("query") == place:
+        return cached
+    params = {"name": place, "count": 1, "language": "en", "format": "json"}
+    results = http_get_json(GEOCODE_URL, params).get("results") or []
+    if not results:
+        raise ValueError(f"no match for place '{place}'")
+    hit = results[0]
+    loc = {"query": place, "lat": hit["latitude"], "lon": hit["longitude"], "name": hit["name"]}
+    write_json_file(WEATHER_PLACE_CACHE, loc)
+    return loc
+
+
+def weather_conf_key(conf):
+    if "lat" in conf and "lon" in conf:
+        return f"{conf['lat']},{conf['lon']}"
+    return f"place:{conf['place']}" if conf.get("place") else ""
+
+
+class Weather:
+    """Open-Meteo forecast fetched in a daemon thread, cached on disk between runs."""
+
+    def __init__(self, interval=1800.0, retry=300.0):
+        self.interval = interval
+        self.retry = retry
+        self.conf = read_weather_conf()
+        self.key = weather_conf_key(self.conf)
+        self.configured = bool(self.key)
+        self.place = self.conf.get("name") or self.conf.get("place") or ""
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._data = None  # {"key", "name", "fetched", "payload"}
+        self._error = ""
+        if self.configured:
+            cached = read_json_file(WEATHER_CACHE)
+            if isinstance(cached, dict) and cached.get("key") == self.key and "payload" in cached:
+                self._data = cached
+                self.place = cached.get("name") or self.place
+
+    def start(self):
+        if self.configured:
+            threading.Thread(target=self._loop, name="radio-weather", daemon=True).start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _refresh(self):
+        try:
+            loc = weather_location(self.conf)
+            payload = http_get_json(FORECAST_URL, {
+                "latitude": loc["lat"],
+                "longitude": loc["lon"],
+                "timezone": "auto",
+                "forecast_days": 7,
+                "current": "temperature_2m,relative_humidity_2m,apparent_temperature,"
+                           "weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m",
+                "hourly": "temperature_2m,precipitation_probability",
+                "daily": "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,"
+                         "precipitation_probability_max",
+            })
+            for part in ("current", "hourly", "daily", "utc_offset_seconds"):
+                payload[part]
+        except (OSError, ValueError, KeyError, http.client.HTTPException) as exc:
+            with self._lock:
+                self._error = str(exc) or type(exc).__name__
+            return False
+        data = {"key": self.key, "name": loc["name"], "fetched": time.time(), "payload": payload}
+        write_json_file(WEATHER_CACHE, data)
+        with self._lock:
+            self._data, self._error, self.place = data, "", loc["name"]
+        return True
+
+    def _loop(self):
+        wait = 0.0
+        if self._data:
+            wait = max(0.0, self.interval - (time.time() - self._data["fetched"]))
+        while not self._stop.wait(wait):
+            wait = self.interval if self._refresh() else self.retry
+
+    def snapshot(self):
+        """Return (data or None, stale, error text)."""
+        with self._lock:
+            data, error = self._data, self._error
+        stale = bool(data) and (bool(error) or time.time() - data["fetched"] > 2 * self.interval)
+        return data, stale, error
+
+
+def weather_view(payload, now_utc):
+    """Slice a forecast payload to what is still ahead of `now_utc` in the location's time."""
+    local = now_utc + payload["utc_offset_seconds"]
+    hour_s = time.strftime("%Y-%m-%dT%H:00", time.gmtime(local))
+    hourly, daily = payload["hourly"], payload["daily"]
+    h0 = next((i for i, t in enumerate(hourly["time"]) if t >= hour_s), len(hourly["time"]))
+    d0 = next((i for i, d in enumerate(daily["time"]) if d >= hour_s[:10]), len(daily["time"]))
+    return hour_s, h0, d0
+
+
+def wind_level(kmh):
+    """Index into WIND_SCALE for a wind speed in km/h."""
+    return max(i for i, (low, _) in enumerate(WIND_SCALE) if kmh >= low)
+
+
+def wind_gauge(kmh):
+    """(color, gauge) for a wind speed: filled cells grow with the scale step."""
+    level = wind_level(kmh)
+    filled = min(level, WIND_GAUGE_CELLS)
+    return WIND_SCALE[level][1], "▰" * filled + "▱" * (WIND_GAUGE_CELLS - filled)
+
+
+def precip_glyph(code, chance):
+    """(icon kind, label) for the expected precipitation, given a WMO code and chance in percent."""
+    if code in SNOW_CODES:
+        return "p-snow", "snow"
+    if chance >= 30 or code in RAIN_CODES:
+        return "p-rain", "rain"
+    return ("p-sun" if code in CLEAR_CODES else "p-cloud"), "rain"
+
+
+def deg(value):
+    return f"{int(round(value))}°"
+
+
+def fit_segments(segments, width, sep="  "):
+    """Join colored segments (lists of (color, text)) while they fit; return (string, length)."""
+    out, used = [], 2
+    for seg in segments:
+        plain = sum(len(t) for _, t in seg)
+        extra = plain + (len(sep) if out else 0)
+        if out and used + extra > width:
+            break
+        out.append("".join(f"{c}{t}{RST}" for c, t in seg))
+        used += extra
+    return "  " + sep.join(out), used
+
+
+def char_width(ch):
+    if unicodedata.combining(ch):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+
+
+def text_width(text):
+    """Terminal cells of `text` (wide CJK/emoji count 2, combining marks 0)."""
+    if text.isascii():
+        return len(text)
+    return sum(char_width(ch) for ch in text)
+
+
 def trunc(text: str, width: int) -> str:
     if width <= 0:
         return ""
-    if len(text) <= width:
+    if text_width(text) <= width:
         return text
-    if width == 1:
-        return "…"
-    return text[: width - 1] + "…"
+    out, used = [], 0
+    for ch in text:
+        cw = char_width(ch)
+        if used + cw > width - 1:
+            break
+        out.append(ch)
+        used += cw
+    return "".join(out) + "…"
 
 
 def fmt_duration(seconds: float) -> str:
@@ -679,19 +1126,78 @@ def fmt_duration(seconds: float) -> str:
     return f"{h:02d}:{m:02d}:{sec:02d}"
 
 
-def gradient_color(row_from_bottom: int, total_rows: int) -> str:
-    if total_rows <= 1:
-        r, g, b = SPEC_GRADIENT[2]
-        return fg(r, g, b)
-    frac = row_from_bottom / (total_rows - 1)
-    pos = frac * (len(SPEC_GRADIENT) - 1)
-    i0 = min(len(SPEC_GRADIENT) - 2, int(pos))
+def gradient_rgb(frac, stops):
+    pos = frac * (len(stops) - 1)
+    i0 = min(len(stops) - 2, int(pos))
     t = pos - i0
-    c0, c1 = SPEC_GRADIENT[i0], SPEC_GRADIENT[i0 + 1]
-    r = int(c0[0] + (c1[0] - c0[0]) * t)
-    g = int(c0[1] + (c1[1] - c0[1]) * t)
-    b = int(c0[2] + (c1[2] - c0[2]) * t)
-    return fg(r, g, b)
+    c0, c1 = stops[i0], stops[i0 + 1]
+    return tuple(int(c0[k] + (c1[k] - c0[k]) * t) for k in range(3))
+
+
+def gradient_color(row_from_bottom: int, total_rows: int, stops) -> str:
+    if total_rows <= 1:
+        r, g, b = stops[len(stops) // 2]
+        return fg(r, g, b)
+    return fg(*gradient_rgb(row_from_bottom / (total_rows - 1), stops))
+
+
+def waterfall_ramp(stops):
+    """RGB per intensity level: floor tone for silence, then the palette gradient."""
+    ramp = []
+    for lvl in range(WF_LEVELS):
+        v = (lvl / (WF_LEVELS - 1)) ** WF_GAMMA
+        rgb = gradient_rgb(v, stops)
+        mix = min(1.0, v / 0.25)
+        ramp.append(tuple(int(WF_FLOOR[k] + (rgb[k] - WF_FLOOR[k]) * mix) for k in range(3)))
+    ramp[0] = WF_FLOOR
+    return ramp
+
+
+def blur3(values):
+    """Light horizontal smoothing for bars when cava runs without monstercat."""
+    n = len(values)
+    return [
+        0.25 * values[max(0, i - 1)] + 0.5 * values[i] + 0.25 * values[min(n - 1, i + 1)]
+        for i in range(n)
+    ]
+
+
+class Waterfall:
+    """Spectrum history, newest frame first. One step every `every` loop frames, so each step
+    stays on screen for the same number of frames and the scroll looks even."""
+
+    def __init__(self):
+        self.rows = collections.deque(maxlen=WF_MAX_STEPS)
+        self._acc = None
+        self._frames = 0
+        self.version = 0  # bumped whenever the visible image changes
+
+    def feed(self, values, every, full_frame):
+        if self.rows and len(self.rows[0]) != len(values):
+            self.rows.clear()
+            self._acc = None
+            self.version += 1
+        # peak between samples, so short transients survive the low sample rate
+        if self._acc is None:
+            self._acc = list(values)
+        else:
+            self._acc = [max(a, v) for a, v in zip(self._acc, values)]
+        if full_frame:  # early wake-ups from key input are not frames
+            self._frames += 1
+        if self._frames < every:
+            return
+        self._frames = 0
+        top = WF_LEVELS - 1
+        self.rows.appendleft([min(top, max(0, int(v * top + 0.5))) for v in self._acc])
+        self._acc = None
+        self.version += 1
+
+    def levels(self, step, n):
+        """Quantized levels of the frame `step` samples back, padded or clipped to `n` bars."""
+        if step >= len(self.rows):
+            return [0] * n
+        row = self.rows[step]
+        return row[:n] if len(row) >= n else row + [0] * (n - len(row))
 
 
 def bar_meter(frac: float, width: int, fill_color: str) -> str:
@@ -791,8 +1297,12 @@ class HostPinger:
 
 
 class RadioTUI:
-    def __init__(self, stations: list[Station], station: Station, client: MpvClient, started_at: float) -> None:
+    def __init__(
+        self, stations: list[Station], station: Station, client: MpvClient, started_at: float,
+        theme: str = DEFAULT_THEME, view=DEFAULT_VIEW,
+    ) -> None:
         self.stations = stations
+        self.theme = theme
         self.current = station
         self.cursor = next((i for i, s in enumerate(stations) if s.key == station.key), 0)
         self.client = client
@@ -802,8 +1312,20 @@ class RadioTUI:
         self.toast = ""
         self.toast_until = 0.0
         self.cols, self.rows = shutil.get_terminal_size((100, 30))
+        self.view = view
         self.cava = CavaFeed(self._calc_bars())
+        self.cava.raw = view != "bars"
+        self.waterfall = Waterfall()
+        self._wf_rows = 8
+        self.tracklog = load_tracklog()
+        self._stale_title = ""
+        self._drawn_sig = None
+        self._ramps = {}
+        self._sgr = {}
+        self._wf_cache = (None, [])
         self.pinger = HostPinger(stations)
+        self.weather = Weather()
+        self.show_weather = load_weather_view()
         self.live_quality: dict[str, str] = {}
         self._resized = False
 
@@ -818,7 +1340,85 @@ class RadioTUI:
         self.toast = msg
         self.toast_until = time.monotonic() + duration
 
+    def cycle_theme(self) -> None:
+        names = list(PALETTES)
+        self.theme = names[(names.index(self.theme) + 1) % len(names)]
+        save_theme(self.theme)
+        self._set_toast(f"THEME → {self.theme}")
+
+    def cycle_view(self):
+        left_log = self.view == "log"
+        self.view = VIEWS[(VIEWS.index(self.view) + 1) % len(VIEWS)]
+        save_view(self.view)
+        restart = self.cava.set_raw(self.view != "bars")
+        if self.view == "log":
+            self.cava.stop()
+        elif restart or left_log:
+            self.cava.start(self.cava.bars)
+        self._set_toast(f"VIEW → {self.view}")
+
+    def icy_title(self):
+        meta = self.client.props.get("metadata") or {}
+        if not isinstance(meta, dict):
+            return ""
+        return str(meta.get("icy-title") or meta.get("title") or "").strip()
+
+    def record_title(self):
+        title = self.icy_title()
+        if title == self._stale_title:
+            return
+        self._stale_title = ""
+        if not title or title.casefold() == self.current.name.casefold():
+            return
+        entries = self.tracklog.setdefault(self.current.key, [])
+        if entries and entries[0]["title"] == title:
+            return
+        entries.insert(0, {"t": int(time.time()), "title": title})
+        del entries[TRACKLOG_MAX:]
+        write_json_file(TRACKLOG_FILE, self.tracklog)
+
+    def _log_signature(self):
+        props = self.client.props
+        return (
+            self.cols, self.rows, self.current.key, self.icy_title(), self.cursor, self.theme,
+            bool(self.toast) and time.monotonic() < self.toast_until, self.toast,
+            props.get("pause"), props.get("mute"), props.get("core-idle"),
+            round(float(props.get("volume") or 0.0)),
+            round(float(props.get("demuxer-cache-duration") or 0.0), 1),
+            props.get("audio-codec-name"), props.get("audio-bitrate"),
+            self.show_weather, (self.weather.snapshot()[0] or {}).get("fetched"),
+            int(time.time() - self.started_at),
+        )
+
+    def _log_lines(self, inner, count):
+        entries = self.tracklog.get(self.current.key, [])
+        playing = bool(entries) and entries[0]["title"] == self.icy_title()
+        out = []
+        for i, entry in enumerate(entries[:count]):
+            stamp = time.strftime("%H:%M", time.localtime(entry["t"]))
+            text = trunc(f"{stamp}  {entry['title']}", inner - 4)
+            col = f"{BOLD}{C_CYAN}" if i == 0 and playing else C_MUTED
+            marker = f"{C_PURPLE}♪{RST}" if i == 0 and playing else " "
+            out.append(self._box_line(f" {marker} {col}{text}{RST}", 3 + text_width(text), inner))
+        if not out:
+            out.append(self._box_line(f"  {C_MUTED}no titles yet{RST}", 15, inner))
+        out.extend(self._box_line("", 0, inner) for _ in range(count - len(out)))
+        return out
+
+    def feed_waterfall(self, dt):
+        every = max(1, round(LOOP_HZ * WF_SPAN / (2 * self._wf_rows)))
+        self.waterfall.feed(self.cava.values, every, dt >= 0.02)
+
+    def toggle_weather(self):
+        if not self.weather.configured:
+            self._set_toast("WEATHER: no place set, see radio --weather-place", 3.0)
+            return
+        self.show_weather = not self.show_weather
+        save_weather_view(self.show_weather)
+        self._set_toast(f"WEATHER → {'on' if self.show_weather else 'off'}")
+
     def tune(self, station: Station) -> None:
+        self._stale_title = self.icy_title()
         self.current = station
         self.started_at = time.time()
         self.client._last_mpris_title = ""
@@ -835,8 +1435,7 @@ class RadioTUI:
         self._set_toast(f"TUNED → {station.name}")
 
     def handle_key(self, data: bytes) -> None:
-        if not data:
-            return
+        self._drawn_sig = None
         # Handle escape sequences (arrows)
         if data.startswith(b"\x1b["):
             if data.startswith(b"\x1b[A"):  # Up
@@ -880,6 +1479,12 @@ class RadioTUI:
             self.tune(self.stations[self.cursor])
         elif ch in ("r", "R"):
             self.tune(self.current)
+        elif ch in ("c", "C"):
+            self.cycle_theme()
+        elif ch in ("w", "W"):
+            self.toggle_weather()
+        elif ch in ("v", "V"):
+            self.cycle_view()
         elif ch.isdigit():
             num = 10 if ch == "0" else int(ch)
             if 1 <= num <= len(self.stations):
@@ -913,6 +1518,160 @@ class RadioTUI:
             else:
                 out.append(f"{C_BORDER}─{RST}")
         return "".join(out), width
+
+    def _weather_lines(self, inner, stops):
+        """Exactly WEATHER_ROWS box lines: separator plus content, padded with blanks."""
+        data, stale, error = self.weather.snapshot()
+        place = trunc(self.weather.place, 24) if self.weather.place else ""
+        label = "─[ WEATHER" + (f" · {place}" if place else "")
+        label_len = text_width(label)
+        tail = ""
+        if data:
+            updated = time.strftime("%H:%M", time.localtime(data["fetched"]))
+            tail_plain = f" · updated {updated}" if inner >= 60 else ""
+            label_len += len(tail_plain)
+            tail = f"{C_BORDER}{tail_plain}{RST}"
+            if stale:
+                tail += f"{C_YELLOW} · stale{RST}"
+                label_len += len(" · stale")
+        label_len += len(" ]")
+        sep = (
+            f"{C_BORDER}├{label}{tail}{C_BORDER} ]{'─' * max(0, inner - label_len)}┤{RST}"
+        )
+        body = []
+        if data:
+            body = self._weather_body(data["payload"], inner, stops)
+        elif error:
+            msg = trunc(f"  forecast unavailable: {error}", inner - 1)
+            body = [(f"{C_MUTED}{msg}{RST}", text_width(msg))]
+        else:
+            body = [(f"{C_MUTED}  fetching forecast…{RST}", 20)]
+        out = [sep]
+        for content, vis in body[: WEATHER_ROWS - 1]:
+            out.append(self._box_line(content, vis, inner))
+        while len(out) < WEATHER_ROWS:
+            out.append(self._box_line("", 0, inner))
+        return out
+
+    def _weather_body(self, payload, inner, stops):
+        """Content rows as (colored string, visible length)."""
+        hour_s, h0, d0 = weather_view(payload, time.time())
+        cur, daily, hourly = payload["current"], payload["daily"], payload["hourly"]
+        rows = []
+
+        kind, text = WMO.get(cur.get("weather_code"), (None, "Unknown"))
+        tcol, sym = icon(kind) if kind else (C_MUTED, "?")
+        wind_dir = COMPASS[int(round((cur.get("wind_direction_10m") or 0) / 45)) % 8]
+        rain = hourly["precipitation_probability"][min(h0, len(hourly["time"]) - 1)]
+        rain = rain or 0
+        speed = cur["wind_speed_10m"]
+        wind_col, gauge = wind_gauge(speed)
+        pkind, plabel = precip_glyph(cur.get("weather_code"), rain)
+        pcol, pglyph = icon(pkind)
+        segs = [
+            [(tcol, sym), (C_TEXT, f" {text}"), (C_WHITE, f"  {cur['temperature_2m']:.1f}°C")],
+            [(C_MUTED, "feels "), (C_TEXT, f"{cur['apparent_temperature']:.1f}°")],
+            [(C_MUTED, "wind "), (wind_col, f"{speed:.0f} km/h"), (C_TEXT, f" {wind_dir} "),
+             (wind_col, gauge)],
+            [(pcol, f"{pglyph} "), (C_MUTED, f"{plabel} "), (C_TEXT, f"{rain}%")],
+            [(C_MUTED, "humidity "), (C_TEXT, f"{cur['relative_humidity_2m']}%")],
+        ]
+        gust = cur.get("wind_gusts_10m")
+        if gust is not None and gust >= speed + 10:  # only when notably above the mean wind
+            segs.append([(C_MUTED, "gusts "), (wind_gauge(gust)[0], f"{gust:.0f}")])
+        if inner < 70:
+            segs[0] = [(tcol, sym), (C_WHITE, f" {cur['temperature_2m']:.1f}°C")]
+        rows.append(fit_segments(segs, inner - 1, sep="   "))
+
+        if d0 < len(daily["time"]):
+            segs = [
+                [(C_MUTED, "today "), (C_BLUE, f"min {deg(daily['temperature_2m_min'][d0])}"),
+                 (C_TEXT, " / "), (C_YELLOW, f"max {deg(daily['temperature_2m_max'][d0])}")],
+                [(C_MUTED, "sunrise "), (C_TEXT, daily["sunrise"][d0][11:16])],
+                [(C_MUTED, "sunset "), (C_TEXT, daily["sunset"][d0][11:16])],
+            ]
+            rows.append(fit_segments(segs, inner - 1, sep="   "))
+        else:
+            rows.append(("", 0))
+
+        temps = [t for t in hourly["temperature_2m"][h0 : h0 + 48] if t is not None]
+        label = "  next 48h  "
+        room = inner - len(label) - 16
+        if len(temps) >= 6 and room >= 12:
+            rep = max(1, min(3, room // 48))
+            temps = temps[: min(48, room // rep)]
+            lo, hi = min(temps), max(temps)
+            i_lo, i_hi = temps.index(lo), temps.index(hi)
+            cells = []
+            for i, t in enumerate(temps):
+                frac = (t - lo) / (hi - lo) if hi > lo else 0.5
+                col = gradient_color(int(frac * 99), 100, stops)
+                weight = BOLD if i in (i_lo, i_hi) else ""
+                cells.append(f"{weight}{col}{SPARK[int(round(frac * 7))] * rep}{RST}")
+            summary = f"  lo {deg(lo)} hi {deg(hi)}"
+            vis = len(label) + len(temps) * rep + len(summary)
+            rows.append((f"{C_MUTED}{label}{RST}{''.join(cells)}{C_DIM}{summary}{RST}", vis))
+        else:
+            rows.append(("", 0))
+
+        days = list(range(d0 + 1, len(daily["time"])))
+        count = min(len(days), 6, max(2, (inner - 4) // 14))
+        days = days[:count]
+        if days:
+            cw = min(20, (inner - 4) // count)
+            lead = " " * ((inner - cw * count) // 2)
+            lines = ["", "", ""]  # weekday + symbol, min/max, rain
+            vis_lines = [0, 0, 0]
+            for i in days:
+                wd = WEEKDAYS[datetime.date.fromisoformat(daily["time"][i]).weekday()]
+                code = daily["weather_code"][i]
+                kind, _ = WMO.get(code, (None, ""))
+                col, sym = icon(kind) if kind else (C_MUTED, "?")
+                p = daily["precipitation_probability_max"][i] or 0
+                pkind, plabel = precip_glyph(code, p)
+                pcol, pglyph = icon(pkind)
+                lo_i, hi_i = daily["temperature_2m_min"][i], daily["temperature_2m_max"][i]
+                span = f"{deg(lo_i)} / {deg(hi_i)}"
+                rain_s = f"{pglyph} {plabel} {p}%" if cw >= 14 else f"{pglyph} {p}%"
+                cells = [
+                    (f"{C_TEXT}{wd}{RST} {col}{sym}{RST}", len(wd) + 2),
+                    (f"{C_BLUE}{span}{RST}", len(span)),
+                    (f"{pcol}{pglyph}{RST}{C_CYAN if p >= 50 else C_MUTED}{rain_s[1:]}{RST}",
+                     len(rain_s)),
+                ]
+                for r, (txt, n) in enumerate(cells):
+                    left = max(0, (cw - n) // 2)
+                    lines[r] += " " * left + txt + " " * max(0, cw - n - left)
+                    vis_lines[r] += max(cw, n)
+            for r in range(3):
+                rows.append((lead + lines[r], len(lead) + vis_lines[r]))
+        return rows
+
+    def _waterfall_lines(self, stops, wf_h, n_bars, use_double, pad_l, pad_r):
+        """Box lines of the waterfall; cached by render() until a new step or a layout change."""
+        ramp = self._ramps.get(self.theme)
+        if ramp is None:
+            ramp = self._ramps[self.theme] = waterfall_ramp(stops)
+        glyph = "▀▀" if use_double else "▀"
+        sgr = self._sgr.setdefault(self.theme, {})
+        out = []
+        for row in range(wf_h):
+            upper = self.waterfall.levels(2 * row, n_bars)
+            lower = self.waterfall.levels(2 * row + 1, n_bars)
+            cells, prev = [], None
+            for pair in zip(upper, lower):
+                if pair != prev:
+                    code = sgr.get(pair)
+                    if code is None:
+                        t, b = ramp[pair[0]], ramp[pair[1]]
+                        code = sgr[pair] = (
+                            f"\x1b[38;2;{t[0]};{t[1]};{t[2]};48;2;{b[0]};{b[1]};{b[2]}m"
+                        )
+                    cells.append(code)
+                    prev = pair
+                cells.append(glyph)
+            out.append(f"{C_BORDER}│{RST}{pad_l}{''.join(cells)}{RST}{pad_r}{C_BORDER}│{RST}")
+        return out
 
     def render(self) -> str:
         w = max(56, self.cols)
@@ -984,23 +1743,25 @@ class RadioTUI:
         # Line 1: Station Name + [TAG] + optional toast on right
         left1_plain = f"  {self.current.name}  {tag_plain}"
         right1_plain = f"{self.toast}  " if toast_active else f"MPRIS:ON  "
-        max_name = max(12, inner - len(tag_plain) - len(right1_plain) - 6)
+        max_name = max(12, inner - len(tag_plain) - text_width(right1_plain) - 6)
         st_name = trunc(self.current.name, max_name)
         left1_plain = f"  {st_name}  {tag_plain}"
-        gap1 = max(1, inner - len(left1_plain) - len(right1_plain))
+        gap1 = max(1, inner - text_width(left1_plain) - text_width(right1_plain))
         right1_col = C_GREEN if toast_active else C_MUTED
         line1 = (
             f"  {BOLD}{C_WHITE}{st_name}{RST}  {tag_col}{tag_plain}{RST}"
             f"{' ' * gap1}{right1_col}{right1_plain}{RST}"
         )
-        lines.append(self._box_line(line1, len(left1_plain) + gap1 + len(right1_plain), inner))
+        lines.append(
+            self._box_line(line1, text_width(left1_plain) + gap1 + text_width(right1_plain), inner)
+        )
 
         # Line 2: Now Playing (ICY metadata)
         np_prefix = "  ♪ " if icy_title else "  › "
         np_text = trunc(now_title, inner - len(np_prefix) - 2)
         np_col = C_CYAN if icy_title else C_DIM
         line2 = f"{C_PURPLE}{np_prefix}{RST}{np_col}{np_text}{RST}"
-        lines.append(self._box_line(line2, len(np_prefix) + len(np_text), inner))
+        lines.append(self._box_line(line2, len(np_prefix) + text_width(np_text), inner))
 
         # Line 3: Telemetry (Codec, Sample Rate, Bitrate, Buffer, Volume)
         vol_bar_w = 10 if inner >= 78 else 6
@@ -1031,7 +1792,9 @@ class RadioTUI:
 
         # Separator before Spectrum
         spec_label = "─[ SPECTRUM · PIPEWIRE FFT ]" if self.cava.proc else "─[ SIGNAL CARRIER ]"
-        sep_fill = max(0, inner - len(spec_label))
+        if self.view == "log":
+            spec_label = trunc(f"─[ TRACK LOG · {self.current.name} ]", inner - 1)
+        sep_fill = max(0, inner - text_width(spec_label))
         lines.append(f"{C_BORDER}├{spec_label}{'─' * sep_fill}┤{RST}")
 
         # ── Compute vertical budget for Spectrum vs Station list ─────────────
@@ -1039,6 +1802,13 @@ class RadioTUI:
         # Fixed rows: header(5) + spec_sep(1) + st_sep(1) + footer(3: sep+keys+bottom) = 10
         fixed_rows = 10
         avail = max(6, h - fixed_rows)
+        # Weather is the first thing to go: only shown when the full station list and a
+        # spectrum of at least 6 rows plus ruler still fit.
+        wx_rows = 0
+        if self.weather.configured and self.show_weather:
+            if avail - WEATHER_ROWS >= st_rows + 7:
+                wx_rows = WEATHER_ROWS
+        avail -= wx_rows
         # Prefer showing all stations + generous spectrum (+1 freq ruler row when tall)
         max_st_rows = min(st_rows, max(4, avail - 5))
         spec_budget = max(3, avail - max_st_rows)
@@ -1050,8 +1820,20 @@ class RadioTUI:
             spec_h = min(16, spec_h + extra)
 
         # ── Live Spectrum Analyzer ───────────────────────────────────────────
+        bar_h, wf_h = spec_h, 0
+        if self.view == "log":
+            bar_h = 0
+        elif self.view == "waterfall":
+            bar_h, wf_h = 0, spec_h
+        elif self.view == "split":
+            split_bars = max(2, round(spec_h * SPLIT_BARS_SHARE))
+            if spec_h - split_bars >= 2:
+                bar_h, wf_h = split_bars, spec_h - split_bars
+        self._wf_rows = wf_h or self._wf_rows
         bars = self.cava.values
         peaks = self.cava.peaks
+        if self.cava.raw:
+            bars, peaks = blur3(bars), blur3(peaks)
         n_bars = len(bars)
         use_double = (n_bars * 2 + 2) <= inner
         vis_w = n_bars * 2 if use_double else n_bars
@@ -1060,12 +1842,14 @@ class RadioTUI:
         pad_l = " " * left_pad
         pad_r = " " * right_pad
 
-        for r in range(spec_h - 1, -1, -1):
-            col_code = gradient_color(r, spec_h)
+        stops, peak_rgb = PALETTES[self.theme]
+        peak_col = fg(*peak_rgb)
+        for r in range(bar_h - 1, -1, -1):
+            col_code = gradient_color(r, bar_h, stops)
             row_chars: list[str] = [pad_l]
             for i in range(n_bars):
-                lvl = bars[i] * spec_h
-                pk = peaks[i] * spec_h
+                lvl = bars[i] * bar_h
+                pk = peaks[i] * bar_h
                 cell_v = lvl - r
                 if cell_v >= 1.0:
                     ch = "█"
@@ -1075,14 +1859,24 @@ class RadioTUI:
                     ch = BLOCKS[idx]
                     cell = f"{col_code}{ch}"
                 elif 0.0 <= (pk - r) < 1.0 and peaks[i] > 0.06:
-                    cell = f"{C_WHITE}▁"
+                    cell = f"{peak_col}▁"
                 else:
                     cell = " "
                 row_chars.append(cell + (" " if use_double else ""))
             row_chars.append(RST + pad_r)
             lines.append(f"{C_BORDER}│{RST}{''.join(row_chars)}{C_BORDER}│{RST}")
 
-        if show_freq_axis:
+        if wf_h:
+            key = (self.theme, n_bars, wf_h, use_double, left_pad, right_pad,
+                   self.waterfall.version)
+            if self._wf_cache[0] != key:
+                self._wf_cache = (key, self._waterfall_lines(stops, wf_h, n_bars, use_double,
+                                                             pad_l, pad_r))
+            lines.extend(self._wf_cache[1])
+
+        if self.view == "log":
+            lines.extend(self._log_lines(inner, spec_h + (1 if show_freq_axis else 0)))
+        elif show_freq_axis:
             labels = ["45Hz", "160Hz", "500Hz", "1.6kHz", "5kHz", "14kHz"]
             axis = [" "] * vis_w
             for idx_l, lbl in enumerate(labels):
@@ -1179,6 +1973,9 @@ class RadioTUI:
         for i in range(start_row, start_row + visible_st_rows):
             lines.append(f"{C_BORDER}│{RST}{fmt_station_row(i, inner)}{C_BORDER}│{RST}")
 
+        if wx_rows:
+            lines.extend(self._weather_lines(inner, stops))
+
         # ── Footer Keybinds ──────────────────────────────────────────────────
         keys = [
             ("space", "pause"),
@@ -1190,15 +1987,19 @@ class RadioTUI:
             ("m", "mute"),
             ("b", "bg"),
             ("q", "quit"),
+            ("c", "theme"),
+            ("w", "weather"),
+            ("v", "view"),
         ]
-        f_parts: list[str] = []
-        f_len = 2
-        for k, desc in keys:
-            seg_len = len(k) + 1 + len(desc) + 2
-            if f_len + seg_len > inner - 1:
-                break
-            f_parts.append(f"{BOLD}{C_CYAN}{k}{RST}{C_MUTED}:{desc}{RST}")
-            f_len += seg_len
+        def footer_len(items):
+            return 2 + sum(len(k) + 1 + len(d) + 2 for k, d in items)
+
+        # trailing hints go first when the terminal is narrow; quit always stays
+        while footer_len(keys) > inner - 1 and len(keys) > 1:
+            drop = max(i for i, (k, _) in enumerate(keys) if k != "q")
+            keys.pop(drop)
+        f_len = footer_len(keys)
+        f_parts = [f"{BOLD}{C_CYAN}{k}{RST}{C_MUTED}:{desc}{RST}" for k, desc in keys]
         footer_content = "  " + "  ".join(f_parts)
         lines.append(f"{C_BORDER}├{'─' * inner}┤{RST}")
         lines.append(self._box_line(footer_content, f_len - 2 if f_parts else 0, inner))
@@ -1214,8 +2015,12 @@ class RadioTUI:
             self._resized = True
 
         prev_winch = signal.signal(signal.SIGWINCH, on_winch)
-        self.cava.start(self._calc_bars())
+        if self.view == "log":
+            self.cava.bars = self._calc_bars()
+        else:
+            self.cava.start(self._calc_bars())
         self.pinger.start()
+        self.weather.start()
 
         try:
             tty.setraw(fd)
@@ -1231,7 +2036,11 @@ class RadioTUI:
                 if self._resized:
                     self._resized = False
                     self.cols, self.rows = shutil.get_terminal_size((100, 30))
-                    self.cava.start(self._calc_bars())
+                    self._drawn_sig = None
+                    if self.view == "log":
+                        self.cava.bars = self._calc_bars()
+                    else:
+                        self.cava.start(self._calc_bars())
                     sys.stdout.write("\x1b[2J")
 
                 if not self.client.poll():
@@ -1245,18 +2054,23 @@ class RadioTUI:
                     self.client.props.get("core-idle")
                 )
                 muted = bool(self.client.props.get("mute"))
-                self.cava.poll(playing=playing, muted=muted, dt=dt)
+                self.record_title()
+                if self.view != "log":
+                    self.cava.poll(playing=playing, muted=muted, dt=dt)
+                    self.feed_waterfall(dt)
 
-                frame = self.render()
-                sys.stdout.write(frame)
-                sys.stdout.flush()
+                sig = self._log_signature() if self.view == "log" else None
+                if sig is None or sig != self._drawn_sig:
+                    self._drawn_sig = sig
+                    sys.stdout.write(self.render())
+                    sys.stdout.flush()
 
                 rlist, _, _ = select.select([fd], [], [], 0.036)
                 if rlist:
-                    data = os.read(fd, 32)
-                    self.handle_key(data)
+                    self.handle_key(os.read(fd, 32))
         finally:
             self.pinger.stop()
+            self.weather.stop()
             self.cava.stop()
             signal.signal(signal.SIGWINCH, prev_winch)
             termios.tcsetattr(fd, termios.TCSADRAIN, old_tty)
@@ -1304,7 +2118,23 @@ def main() -> int:
     )
     parser.add_argument("target", nargs="?", help="station key, number, URL, or command (list|status|stop)")
     parser.add_argument("-b", "--background", action="store_true", help="start/switch in background (no TUI)")
+    parser.add_argument("--theme", choices=list(PALETTES), help="spectrum palette (saved for next start)")
+    parser.add_argument("--icons", choices=list(ICON_SETS),
+                        help="weather icon set, nerd needs a Nerd Font (saved for next start)")
+    parser.add_argument("--weather-place", metavar="NAME", help="set the weather location (saved)")
     args = parser.parse_args()
+    if args.theme:
+        save_theme(args.theme)
+    if args.icons:
+        save_icons(args.icons)
+    ICON_STATE["set"] = load_icons()
+    if args.weather_place:
+        try:
+            save_weather_place(args.weather_place)
+        except OSError as exc:
+            sys.stderr.write(f"radio: cannot write {WEATHER_CONF}: {exc}\n")
+            return 1
+        sys.stderr.write(f"radio: weather place set to '{args.weather_place}'\n")
 
     stations = load_stations()
 
@@ -1372,7 +2202,7 @@ def main() -> int:
         print(f"{C_GREEN}●{RST} {BOLD}{station.name}{RST} laeuft im Hintergrund (MPRIS aktiv · 'radio' zum Oeffnen, 'radio stop' zum Beenden)")
         return 0
 
-    tui = RadioTUI(stations, station, client, started_at)
+    tui = RadioTUI(stations, station, client, started_at, load_theme(), load_view())
     tui.run()
     client.close()
 

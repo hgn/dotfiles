@@ -336,6 +336,8 @@ def icon(kind):
 SNOW_CODES = frozenset((71, 73, 75, 77, 85, 86))
 RAIN_CODES = frozenset((51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99))
 CLEAR_CODES = frozenset((0, 1, 2))
+KIND_RANK = {k: i for i, k in enumerate(
+    ("sun", "partly", "cloud", "fog", "drizzle", "rain", "snow", "storm"))}
 # Beaufort-inspired wind scale: (lower bound km/h, color); the index doubles as gauge fill
 WIND_GAUGE_CELLS = 5
 WIND_SCALE = (
@@ -1001,7 +1003,7 @@ class Weather:
                 "forecast_days": 7,
                 "current": "temperature_2m,relative_humidity_2m,apparent_temperature,"
                            "weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m",
-                "hourly": "temperature_2m,precipitation_probability",
+                "hourly": "temperature_2m,precipitation_probability,weather_code",
                 "daily": "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,"
                          "precipitation_probability_max",
             })
@@ -1040,6 +1042,69 @@ def weather_view(payload, now_utc):
     h0 = next((i for i, t in enumerate(hourly["time"]) if t >= hour_s), len(hourly["time"]))
     d0 = next((i for i, d in enumerate(daily["time"]) if d >= hour_s[:10]), len(daily["time"]))
     return hour_s, h0, d0
+
+
+def card_layout(inner, available, with_now=True):
+    """(day card count, card width, left margin, gap width) shared by sparkline and cards.
+
+    With `with_now` a 24h card of the same width sits left of the day cards, separated by a gap
+    that holds the vertical rule. Day cards are dropped from the right when space runs out.
+    """
+    gap = 5 if inner >= 100 else 3
+    now = 1 if with_now else 0
+    room = inner - 4 - (gap if now else 0)
+    count = min(available, 6, max(1 if now else 2, room // 14 - now))
+    if count + now <= 0:
+        return 0, 0, 0, 0
+    if not count:
+        gap = 0
+    cw = min(20, room // (count + now))
+    return count, cw, (inner - cw * (count + now) - gap) // 2, gap
+
+
+def gap_cell(gap):
+    """The dim vertical rule centered in a gap of `gap` columns."""
+    return " " * (gap // 2) + f"{C_DIM}│{RST}" + " " * (gap - gap // 2 - 1)
+
+
+def dominant_code(codes):
+    """Most severe WMO code of `codes` (icon kind rank, then code), or None."""
+    ranked = [(KIND_RANK.get(WMO.get(c, ("",))[0], -1), c) for c in codes if c is not None]
+    return max(ranked)[1] if ranked else None
+
+
+def next_24h(payload, h0):
+    """Rolling 24 h window from hourly index `h0`: dict of temps, code, precip_code (snow wins),
+    chance; None when the data does not cover it."""
+    hourly = payload["hourly"]
+    end = h0 + 24
+    temps = hourly["temperature_2m"][h0:end]
+    if len(temps) < 24 or any(t is None for t in temps):
+        return None
+    codes = (hourly.get("weather_code") or [])[h0:end]
+    if not any(c is not None for c in codes):
+        # cache from before hourly codes were fetched: fall back to the covered days' codes
+        covered = {hourly["time"][h0][:10], hourly["time"][end - 1][:10]}
+        daily = payload["daily"]
+        codes = [c for d, c in zip(daily["time"], daily["weather_code"]) if d in covered]
+    chances = [p or 0 for p in hourly["precipitation_probability"][h0:end]]
+    return {
+        "temps": temps,
+        "code": dominant_code(codes),
+        "precip_code": next((c for c in codes if c in SNOW_CODES), dominant_code(codes)),
+        "chance": max(chances, default=0),
+    }
+
+
+def day_profile(temps, cells):
+    """Resample 24 hourly temperatures (00:00 to 24:00) to `cells` values by interpolation."""
+    out = []
+    for j in range(cells):
+        x = min(23.0, (j + 0.5) * 24 / cells - 0.5)
+        x = max(0.0, x)
+        i = min(22, int(x))
+        out.append(temps[i] + (temps[i + 1] - temps[i]) * (x - i))
+    return out
 
 
 def wind_level(kmh):
@@ -1540,6 +1605,51 @@ class RadioTUI:
             out.append(self._box_line("", 0, inner))
         return out
 
+    def _day_sparkline(self, hourly, dates, cw, lead, inner, stops, now_temps=None, gap=0):
+        """Row of one temperature block per card, each `cw` columns wide.
+
+        With `now_temps` (24 hourly values) the first block is the rolling next-24h window,
+        followed by `gap` columns holding the vertical rule. The other blocks are
+        midnight-to-midnight days. The first column of a block is a dim separator, the rest is
+        the profile. Scaling is global over all blocks. Returns (colored string, visible length).
+        """
+        by_day = {}
+        for t, v in zip(hourly["time"], hourly["temperature_2m"]):
+            by_day.setdefault(t[:10], []).append(v)
+        profiles = [day_profile(now_temps, cw - 1)] if now_temps else []
+        for date in dates:
+            temps = by_day.get(date, [])
+            full = len(temps) == 24 and all(v is not None for v in temps)
+            profiles.append(day_profile(temps, cw - 1) if full else None)
+        shown = [v for prof in profiles if prof for v in prof]
+        if not shown:
+            return "", 0
+        lo, hi = min(shown), max(shown)
+        marks = {}
+        for prof in profiles:
+            if prof:
+                marks[id(prof)] = (prof.index(lo) if lo in prof else -1,
+                                   prof.index(hi) if hi in prof else -1)
+        out = [" " * lead]
+        for n, prof in enumerate(profiles):
+            if n == 1 and now_temps and gap:
+                out.append(gap_cell(gap))
+            out.append(f"{C_DIM}▏{RST}")
+            if not prof:
+                out.append(" " * (cw - 1))
+                continue
+            for j, t in enumerate(prof):
+                frac = (t - lo) / (hi - lo) if hi > lo else 0.5
+                col = gradient_color(int(frac * 99), 100, stops)
+                weight = BOLD if j in marks[id(prof)] else ""
+                out.append(f"{weight}{col}{SPARK[int(round(frac * 7))]}{RST}")
+        vis = lead + cw * len(profiles) + (gap if now_temps and len(profiles) > 1 else 0)
+        summary = f"  lo {deg(lo)} hi {deg(hi)}"
+        if inner - 1 - vis >= len(summary):
+            out.append(f"{C_DIM}{summary}{RST}")
+            vis += len(summary)
+        return "".join(out), vis
+
     def _weather_body(self, payload, inner, stops):
         """Content rows as (colored string, visible length)."""
         hour_s, h0, d0 = weather_view(payload, time.time())
@@ -1581,57 +1691,50 @@ class RadioTUI:
         else:
             rows.append(("", 0))
 
-        temps = [t for t in hourly["temperature_2m"][h0 : h0 + 48] if t is not None]
-        label = "  next 48h  "
-        room = inner - len(label) - 16
-        if len(temps) >= 6 and room >= 12:
-            rep = max(1, min(3, room // 48))
-            temps = temps[: min(48, room // rep)]
-            lo, hi = min(temps), max(temps)
-            i_lo, i_hi = temps.index(lo), temps.index(hi)
-            cells = []
-            for i, t in enumerate(temps):
-                frac = (t - lo) / (hi - lo) if hi > lo else 0.5
-                col = gradient_color(int(frac * 99), 100, stops)
-                weight = BOLD if i in (i_lo, i_hi) else ""
-                cells.append(f"{weight}{col}{SPARK[int(round(frac * 7))] * rep}{RST}")
-            summary = f"  lo {deg(lo)} hi {deg(hi)}"
-            vis = len(label) + len(temps) * rep + len(summary)
-            rows.append((f"{C_MUTED}{label}{RST}{''.join(cells)}{C_DIM}{summary}{RST}", vis))
-        else:
-            rows.append(("", 0))
-
         days = list(range(d0 + 1, len(daily["time"])))
-        count = min(len(days), 6, max(2, (inner - 4) // 14))
+        now = next_24h(payload, h0)
+        count, cw, lead, gap = card_layout(inner, len(days), with_now=bool(now))
         days = days[:count]
-        if days:
-            cw = min(20, (inner - 4) // count)
-            lead = " " * ((inner - cw * count) // 2)
-            lines = ["", "", ""]  # weekday + symbol, min/max, rain
-            vis_lines = [0, 0, 0]
-            for i in days:
-                wd = WEEKDAYS[datetime.date.fromisoformat(daily["time"][i]).weekday()]
-                code = daily["weather_code"][i]
+        dates = [daily["time"][i] for i in days]
+        rows.append(self._day_sparkline(hourly, dates, cw, lead, inner, stops,
+                                        now["temps"] if now else None, gap))
+
+        # (header text, code, min, max, precip chance, precip code) per card; 24h card first
+        cards = []
+        if now:
+            cards.append(("24h", now["code"], min(now["temps"]), max(now["temps"]),
+                          now["chance"], now["precip_code"]))
+        for i in days:
+            wd = WEEKDAYS[datetime.date.fromisoformat(daily["time"][i]).weekday()]
+            code = daily["weather_code"][i]
+            cards.append((wd, code, daily["temperature_2m_min"][i], daily["temperature_2m_max"][i],
+                          daily["precipitation_probability_max"][i] or 0, code))
+        if cards:
+            lines = [" " * lead, " " * lead, " " * lead]  # header + symbol, min/max, rain
+            vis_lines = [lead, lead, lead]
+            for n, (head, code, lo_i, hi_i, p, pcode) in enumerate(cards):
+                if n == 1 and now and gap:
+                    for r in range(3):
+                        lines[r] += gap_cell(gap)
+                        vis_lines[r] += gap
                 kind, _ = WMO.get(code, (None, ""))
                 col, sym = icon(kind) if kind else (C_MUTED, "?")
-                p = daily["precipitation_probability_max"][i] or 0
-                pkind, plabel = precip_glyph(code, p)
+                pkind, plabel = precip_glyph(pcode, p)
                 pcol, pglyph = icon(pkind)
-                lo_i, hi_i = daily["temperature_2m_min"][i], daily["temperature_2m_max"][i]
                 span = f"{deg(lo_i)} / {deg(hi_i)}"
                 rain_s = f"{pglyph} {plabel} {p}%" if cw >= 14 else f"{pglyph} {p}%"
                 cells = [
-                    (f"{C_TEXT}{wd}{RST} {col}{sym}{RST}", len(wd) + 2),
+                    (f"{C_TEXT}{head}{RST} {col}{sym}{RST}", len(head) + 2),
                     (f"{C_BLUE}{span}{RST}", len(span)),
                     (f"{pcol}{pglyph}{RST}{C_CYAN if p >= 50 else C_MUTED}{rain_s[1:]}{RST}",
                      len(rain_s)),
                 ]
-                for r, (txt, n) in enumerate(cells):
-                    left = max(0, (cw - n) // 2)
-                    lines[r] += " " * left + txt + " " * max(0, cw - n - left)
-                    vis_lines[r] += max(cw, n)
+                for r, (txt, n_vis) in enumerate(cells):
+                    left = max(0, (cw - n_vis) // 2)
+                    lines[r] += " " * left + txt + " " * max(0, cw - n_vis - left)
+                    vis_lines[r] += max(cw, n_vis)
             for r in range(3):
-                rows.append((lead + lines[r], len(lead) + vis_lines[r]))
+                rows.append((lines[r], vis_lines[r]))
         return rows
 
     def _waterfall_lines(self, stops, wf_h, n_bars, use_double, pad_l, pad_r):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """RX://RADIO — Minimalist hacker-style terminal internet radio tuner.
 
-Powered by mpv (JSON IPC + MPRIS for Quickshell Dynamic Island) and cava
+Powered by mpv (JSON IPC) and cava
 (native PipeWire live FFT spectrum analyzer, with graceful fallback).
 
 Usage:
@@ -568,7 +568,6 @@ class MpvClient:
             "idle-active": False,
             "media-title": "",
         }
-        self._last_mpris_title = ""
 
     def connect(self, timeout: float = 3.0) -> bool:
         deadline = time.monotonic() + timeout
@@ -657,17 +656,6 @@ class MpvClient:
                     self.props[name] = msg.get("data")
         return True
 
-    def sync_mpris_title(self, station: Station) -> None:
-        """Keep MPRIS title clean: 'Station · Track' or 'Station'."""
-        meta = self.props.get("metadata") or {}
-        icy_title = ""
-        if isinstance(meta, dict):
-            icy_title = str(meta.get("icy-title") or meta.get("title") or "").strip()
-        desired = f"{station.name} · {icy_title}" if icy_title else station.name
-        if desired != self._last_mpris_title:
-            self._last_mpris_title = desired
-            self.send("set_property", "force-media-title", desired)
-
 
 def mpv_is_alive() -> bool:
     if not IPC_SOCK.exists():
@@ -698,9 +686,10 @@ def spawn_mpv(station: Station) -> int:
         "mpv",
         "--no-video",
         "--no-terminal",
+        # mpv-mpris is an auto-loaded script; the radio must not show up on the desktop bus
+        "--load-scripts=no",
         "--idle=yes",
         f"--input-ipc-server={IPC_SOCK}",
-        f"--force-media-title={station.name}",
         "--cache=yes",
         "--demuxer-max-bytes=4MiB",
         "--audio-client-name=radio",
@@ -1421,12 +1410,10 @@ class RadioTUI:
         self._stale_title = self.icy_title()
         self.current = station
         self.started_at = time.time()
-        self.client._last_mpris_title = ""
         self.client.props["metadata"] = {}
         self.client.props["audio-codec-name"] = ""
         self.client.props["audio-bitrate"] = 0
         self.client.props["demuxer-cache-duration"] = 0.0
-        self.client.send("set_property", "force-media-title", station.name)
         self.client.send("loadfile", station.url, "replace")
         self.client.send("set_property", "pause", False)
         st = load_runtime_state() or {}
@@ -1742,7 +1729,7 @@ class RadioTUI:
 
         # Line 1: Station Name + [TAG] + optional toast on right
         left1_plain = f"  {self.current.name}  {tag_plain}"
-        right1_plain = f"{self.toast}  " if toast_active else f"MPRIS:ON  "
+        right1_plain = f"{self.toast}  " if toast_active else f"IPC:ON  "
         max_name = max(12, inner - len(tag_plain) - text_width(right1_plain) - 6)
         st_name = trunc(self.current.name, max_name)
         left1_plain = f"  {st_name}  {tag_plain}"
@@ -2048,8 +2035,6 @@ class RadioTUI:
                     self.detach_on_exit = True
                     break
 
-                self.client.sync_mpris_title(self.current)
-
                 playing = not bool(self.client.props.get("pause")) and not bool(
                     self.client.props.get("core-idle")
                 )
@@ -2114,7 +2099,7 @@ def cmd_list(stations: list[Station]) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="radio",
-        description="RX://RADIO — Hacker-style terminal radio tuner (mpv + MPRIS + PipeWire FFT)",
+        description="RX://RADIO — Hacker-style terminal radio tuner (mpv + PipeWire FFT)",
     )
     parser.add_argument("target", nargs="?", help="station key, number, URL, or command (list|status|stop)")
     parser.add_argument("-b", "--background", action="store_true", help="start/switch in background (no TUI)")
@@ -2183,7 +2168,6 @@ def main() -> int:
             running_already = False
         else:
             if args.target:
-                client.send("set_property", "force-media-title", station.name)
                 client.send("loadfile", station.url, "replace")
                 client.send("set_property", "pause", False)
                 save_runtime_state(station, int((runtime or {}).get("pid", 0)), started_at)
@@ -2199,7 +2183,7 @@ def main() -> int:
 
     if args.background or not sys.stdin.isatty() or not sys.stdout.isatty():
         client.close()
-        print(f"{C_GREEN}●{RST} {BOLD}{station.name}{RST} laeuft im Hintergrund (MPRIS aktiv · 'radio' zum Oeffnen, 'radio stop' zum Beenden)")
+        print(f"{C_GREEN}●{RST} {BOLD}{station.name}{RST} laeuft im Hintergrund ('radio' zum Oeffnen, 'radio stop' zum Beenden)")
         return 0
 
     tui = RadioTUI(stations, station, client, started_at, load_theme(), load_view())

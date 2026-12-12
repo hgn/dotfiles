@@ -89,8 +89,10 @@ hl.config({
 
     -- scrolling layout (default): new columns 90% of the screen wide
     scrolling = {
-        column_width = 0.9,
-        explicit_column_widths = "0.5, 0.9, 1.0",
+        column_width = 0.94,
+        explicit_column_widths = "0.5, 1.0",
+        fullscreen_on_one_column = false,   -- a single window keeps its column width (so SUPER+R works)
+        wrap_focus = false,
     },
 
     decoration = {
@@ -390,7 +392,24 @@ hl.bind("SUPER + V",      hl.dsp.window.float({ action = "toggle" }))
 hl.bind("SUPER + P",      hl.dsp.window.pin())
 hl.bind("SUPER + J",      hl.dsp.layout("swapwithmaster"))     -- active window <-> master
 hl.bind("SUPER + O",      hl.dsp.layout("orientationnext"))    -- master left/top/right/bottom/center
-hl.bind("SUPER + R",      hl.dsp.layout("colresize +conf"))    -- scrolling: column width 0.9 (start) → full → 1/2
+-- scrolling: SUPER+R toggles all columns of the workspace between 100% and 50%
+-- (like on devnull); no-op on the monocle workspace.
+local function toggle_half_all()
+    local w = hl.get_active_window()
+    if not w or w.floating then return end
+    local ws = w.workspace
+    if ws ~= nil and MONOCLE[ws.name] then return end
+    local mon = w.monitor
+    local mon_w = (mon and mon.width) or 1920
+    local win_w = (type(w.size) == "table" and (w.size.x or w.size[1])) or mon_w
+    if win_w > mon_w * 0.72 then
+        hl.dispatch(hl.dsp.layout("colresize all 0.5"))
+    else
+        hl.dispatch(hl.dsp.layout("colresize all 1.0"))
+    end
+    hl.dispatch(hl.dsp.layout("fit_into_view"))
+end
+hl.bind("SUPER + R",      toggle_half_all)
 
 -- Alt+arrows navigate on the scrolling workspaces; on the monocle ones the
 -- binds are disabled so apps keep them (Firefox back/forward)

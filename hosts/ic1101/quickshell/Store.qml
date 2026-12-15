@@ -439,7 +439,7 @@ Singleton {
 
             const ms = n.urgency === NotificationUrgency.Critical
                        ? 15000
-                       : (n.expireTimeout > 0 ? Math.max(3000, Math.min(n.expireTimeout, 10000)) : 6500)
+                       : (n.expireTimeout > 0 ? Math.max(3000, Math.min(n.expireTimeout, 20000)) : 6500)
             const entry = {
                 id: ++store.notifSeq,
                 notif: n,

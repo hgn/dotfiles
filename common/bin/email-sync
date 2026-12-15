@@ -62,6 +62,10 @@ if ! ping -c 1 -W 2 heise.de >/dev/null 2>&1; then
 fi
 
 BEFORE=$(notmuch count)
+BEFORE_INBOX=$(mktemp)
+trap 'rm -f "$BEFORE_INBOX"' EXIT
+notmuch search --output=messages 'folder:INBOX' 2>/dev/null | sort -u > "$BEFORE_INBOX"
+
 O_START=$(date +%s.%N)
 if [[ $USE_MBSYNC -eq 1 ]]; then
     mbsync -q "$SYNC_TARGET"
@@ -78,6 +82,14 @@ if [ "$DIFF" -gt 0 ]; then
     echo -e "    downloaded \e[32m$DIFF\e[0m new emails in \e[36m$O_ELAPSED\e[0m seconds"
 else
     echo -e "    no new emails in \e[36m$O_ELAPSED\e[0m seconds"
+fi
+
+# Notify about newly arrived unread emails in INBOX (sender + subject)
+if [[ -x "$HOME/bin/email-notify" ]]; then
+    NEW_INBOX_IDS=$(comm -13 "$BEFORE_INBOX" <(notmuch search --output=messages 'folder:INBOX and tag:unread' 2>/dev/null | sort -u))
+    if [[ -n "$NEW_INBOX_IDS" ]]; then
+        printf '%s\n' "$NEW_INBOX_IDS" | "$HOME/bin/email-notify" --stdin
+    fi
 fi
 
 if [[ $FAST -eq 0 ]]; then

@@ -75,7 +75,10 @@ LazyLoader {
                                                   : isLow ? "#8f82b8"
                                                   : Theme.purple
                     readonly property string img: isLocal ? "" : win.iconSrc(n)
-                    readonly property int fallbackIcon: isLocal ? modelData.iconCode : (isCritical ? 0xF0026 : 0xF009A)
+                    readonly property int fallbackIcon: isLocal ? modelData.iconCode
+                                                      : isCritical ? 0xF0026
+                                                      : (n && n.appName === "Mail") ? 0xF01EE
+                                                      : 0xF009A
                     readonly property string appTitle: isLocal ? modelData.appName : (n ? (n.appName || "System") : "")
                     readonly property string summaryText: isLocal ? modelData.summary : (n ? n.summary : "")
                     readonly property string bodyText: isLocal ? modelData.body : (n ? n.body : "")
@@ -209,7 +212,7 @@ LazyLoader {
                                     text: card.appTitle
                                     font.family: "Inter"
                                     size: 15
-                                    font.weight: Font.SemiBold
+                                    font.weight: Font.DemiBold
                                     color: card.accent
                                     font.capitalization: Font.AllUppercase
                                     font.letterSpacing: 1.2
@@ -234,7 +237,7 @@ LazyLoader {
                                 text: card.summaryText
                                 font.family: "Inter Display"
                                 size: 25
-                                font.weight: Font.SemiBold
+                                font.weight: Font.DemiBold
                                 color: Theme.fgBright
                                 wrapMode: Text.WordWrap
                                 lineHeight: 1.15

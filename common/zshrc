@@ -102,7 +102,7 @@ add-zsh-hook zshaddhistory crypt_history_filter
 
 setopt HIST_VERIFY           # don't execute history expansion directly
 setopt EXTENDED_HISTORY      # record timestamp of each command
-setopt SHARE_HISTORY         # share history across concurrent shells immediately
+setopt INC_APPEND_HISTORY    # append commands to history immediately, no live merge across shells
 setopt HIST_IGNORE_ALL_DUPS  # remove older duplicate entries from history
 setopt HIST_NO_FUNCTIONS     # remove function definitions from history
 setopt HIST_REDUCE_BLANKS    # strip superfluous blanks

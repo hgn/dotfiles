@@ -1750,24 +1750,36 @@ class RadioTUI:
         ramp = self._ramps.get(self.theme)
         if ramp is None:
             ramp = self._ramps[self.theme] = waterfall_ramp(stops)
-        glyph = "▀▀" if use_double else "▀"
+        glyphs = ("  ", "▀▀", "▄▄") if use_double else (" ", "▀", "▄")
         sgr = self._sgr.setdefault(self.theme, {})
         out = []
         for row in range(wf_h):
             upper = self.waterfall.levels(2 * row, n_bars)
             lower = self.waterfall.levels(2 * row + 1, n_bars)
-            cells, prev = [], None
+            cells, prev = [], (0, 0)
             for pair in zip(upper, lower):
-                if pair != prev:
-                    code = sgr.get(pair)
-                    if code is None:
-                        t, b = ramp[pair[0]], ramp[pair[1]]
-                        code = sgr[pair] = (
-                            f"\x1b[38;2;{t[0]};{t[1]};{t[2]};48;2;{b[0]};{b[1]};{b[2]}m"
+                entry = sgr.get(pair)
+                if entry is None:
+                    u, l = pair
+                    if u == 0 and l == 0:
+                        entry = ("\x1b[49m", 0)
+                    elif l == 0:
+                        t = ramp[u]
+                        entry = (f"\x1b[49;38;2;{t[0]};{t[1]};{t[2]}m", 1)
+                    elif u == 0:
+                        b = ramp[l]
+                        entry = (f"\x1b[49;38;2;{b[0]};{b[1]};{b[2]}m", 2)
+                    else:
+                        t, b = ramp[u], ramp[l]
+                        entry = (
+                            f"\x1b[38;2;{t[0]};{t[1]};{t[2]};48;2;{b[0]};{b[1]};{b[2]}m",
+                            1,
                         )
-                    cells.append(code)
+                    sgr[pair] = entry
+                if pair != prev:
+                    cells.append(entry[0])
                     prev = pair
-                cells.append(glyph)
+                cells.append(glyphs[entry[1]])
             out.append(f"{C_BORDER}│{RST}{pad_l}{''.join(cells)}{RST}{pad_r}{C_BORDER}│{RST}")
         return out
 

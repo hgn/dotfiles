@@ -532,6 +532,7 @@ if (( $+functions[compdef] )); then
             'dlf:Deutschlandfunk (News)'
             'dlf-kultur:Deutschlandfunk Kultur'
             'dlf-nova:Deutschlandfunk Nova'
+            'radio1:rbb radioeins (Nur für Erwachsene)'
             'egofm:egoRAP (Hip-Hop)'
             'egofm-main:egoFM (Indie)'
             'fm4:ORF FM4 (Alt/Electro)'

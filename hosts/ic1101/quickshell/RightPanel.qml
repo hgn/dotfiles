@@ -128,18 +128,31 @@ Panel {
         onClicked: Store.toggleIdleInhibit()
     }
 
-    // VPN (WireGuard fritz-wg)
+    // VPN (WireGuard: fritz-wg default, right-click for profile menu)
     Chip {
         padX: 7
         tooltip: Store.vpnActive
-            ? "VPN (fritz-wg) verbunden\nKlick: Tunnel trennen"
-            : "VPN (fritz-wg) getrennt\nKlick: über Fritzbox verbinden"
+            ? ("VPN (" + Store.vpnName + ") verbunden\nLinksklick: trennen · Rechtsklick: Profil wählen")
+            : "VPN getrennt\nLinksklick: Fritzbox (fritz-wg) · Rechtsklick: Profil wählen"
         Icon {
             code: 0xF0582
             size: Theme.fontSize + 2
-            color: Store.vpnActive ? Theme.green : Qt.rgba(Theme.dim.r, Theme.dim.g, Theme.dim.b, 0.75)
+            color: !Store.vpnActive
+                ? Qt.rgba(Theme.dim.r, Theme.dim.g, Theme.dim.b, 0.75)
+                : (Store.vpnName === "fritz-wg" ? Theme.green : Theme.purple)
         }
-        onClicked: Store.toggleVpn()
+        Txt {
+            visible: Store.vpnActive && Store.vpnName !== "fritz-wg"
+            text: Store.vpnName.startsWith("proton-")
+                ? Store.vpnName.slice(7).toUpperCase()
+                : Store.vpnName
+            color: Theme.purple
+            font.weight: Font.DemiBold
+        }
+        onClicked: m => {
+            if (m.button === Qt.RightButton) Store.openVpnMenu()
+            else Store.toggleVpn()
+        }
     }
 
     // Network / WLAN

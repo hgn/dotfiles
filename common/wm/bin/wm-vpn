@@ -1,28 +1,137 @@
-#!/bin/sh
-# WireGuard tunnel to the Fritzbox (NetworkManager connection "fritz-wg").
-#   wm-vpn          -> waybar JSON status
-#   wm-vpn toggle   -> up/down, notify, refresh waybar (signal 9)
-CON=fritz-wg
+#!/bin/bash
+# WireGuard VPN helper (NetworkManager). Default profile is "fritz-wg";
+# additional WireGuard profiles (e.g. proton-de, proton-nl, proton-us) can be
+# switched via the fuzzel menu or CLI.
+#   wm-vpn              -> waybar JSON status
+#   wm-vpn toggle       -> disconnect active VPN, or connect default (fritz-wg)
+#   wm-vpn menu         -> fuzzel profile switcher
+#   wm-vpn up <name>    -> switch to <name> (disconnecting any other active WG)
+#   wm-vpn down         -> disconnect active WG profile
+set -u
+
+DEFAULT_CON="fritz-wg"
 ICON="󰖂"
 
-active() { nmcli -t -f NAME connection show --active | grep -qxF "$CON"; }
+active_vpn() {
+    nmcli -t -f NAME,TYPE connection show --active 2>/dev/null \
+        | awk -F: '$2=="wireguard" {print $1; exit}'
+}
+
+all_vpns() {
+    nmcli -t -f NAME,TYPE connection show 2>/dev/null \
+        | awk -F: '$2=="wireguard" {print $1}' \
+        | sort \
+        | awk -v def="$DEFAULT_CON" '
+            $0 == def { has_def = 1; next }
+            { other[++n] = $0 }
+            END {
+                if (has_def) print def
+                for (i = 1; i <= n; i++) print other[i]
+            }'
+}
+
+refresh_ui() {
+    pkill -RTMIN+9 -x waybar 2>/dev/null || true
+    qs ipc call shell refreshVpn >/dev/null 2>&1 || true
+}
+
+vpn_down() {
+    local cur="$1"
+    [ -z "$cur" ] && return 0
+    if nmcli connection down "$cur" >/dev/null 2>&1; then
+        notify-send -a VPN -i network-vpn-disconnected "VPN getrennt" "$cur"
+    else
+        notify-send -a VPN -u critical -i network-vpn-error "VPN trennen fehlgeschlagen" "$cur"
+        return 1
+    fi
+}
+
+vpn_up() {
+    local target="$1"
+    local cur
+    cur=$(active_vpn)
+    if [ -n "$cur" ] && [ "$cur" != "$target" ]; then
+        nmcli connection down "$cur" >/dev/null 2>&1 || true
+    fi
+    local out
+    if out=$(nmcli connection up "$target" 2>&1); then
+        if [ "$target" = "$DEFAULT_CON" ]; then
+            notify-send -a VPN -i network-vpn "VPN verbunden" "$target · Verkehr läuft über die Fritzbox"
+        else
+            notify-send -a VPN -i network-vpn "VPN verbunden" "$target"
+        fi
+    else
+        notify-send -a VPN -u critical -i network-vpn-error "VPN fehlgeschlagen" "$target: $out"
+        return 1
+    fi
+}
 
 case "${1:-status}" in
     toggle)
-        if active; then
-            nmcli connection down "$CON" >/dev/null 2>&1 \
-                && notify-send -a VPN -i network-vpn-disconnected "VPN getrennt" "$CON"
-        elif out=$(nmcli connection up "$CON" 2>&1); then
-            notify-send -a VPN -i network-vpn "VPN verbunden" "$CON · Verkehr läuft über die Fritzbox"
+        cur=$(active_vpn)
+        if [ -n "$cur" ]; then
+            vpn_down "$cur"
         else
-            notify-send -a VPN -u critical -i network-vpn-error "VPN fehlgeschlagen" "$out"
+            vpn_up "$DEFAULT_CON"
         fi
-        pkill -RTMIN+9 -x waybar 2>/dev/null || true
-        qs ipc call shell refreshVpn >/dev/null 2>&1 || true
+        refresh_ui
+        ;;
+    up)
+        [ -n "${2:-}" ] || { echo "usage: wm-vpn up <profile>" >&2; exit 2; }
+        vpn_up "$2"
+        refresh_ui
+        ;;
+    down)
+        cur=$(active_vpn)
+        [ -n "$cur" ] && vpn_down "$cur"
+        refresh_ui
+        ;;
+    menu)
+        cur=$(active_vpn)
+        mapfile -t vpns < <(all_vpns)
+        entries=""
+        if [ -n "$cur" ]; then
+            entries+="󰅖  Trennen ($cur)"$'\n'
+        fi
+        for v in "${vpns[@]}"; do
+            mark="  "
+            [ "$v" = "$cur" ] && mark=" "
+            suffix=""
+            [ "$v" = "$DEFAULT_CON" ] && suffix="  (Standard)"
+            entries+=$(printf '%s%s%s\n' "$mark" "$v" "$suffix")
+        done
+        entries+="  Verbindungen bearbeiten"
+
+        lines=$(( ${#vpns[@]} + 2 ))
+        [ -n "$cur" ] && lines=$(( lines + 1 ))
+        [ "$lines" -gt 12 ] && lines=12
+
+        choice=$(printf '%s' "$entries" | fuzzel --dmenu --width 38 --lines "$lines" --prompt "VPN › ")
+        [ -z "$choice" ] && exit 0
+
+        case "$choice" in
+            "󰅖  Trennen"*)
+                vpn_down "$cur"
+                refresh_ui
+                ;;
+            "  Verbindungen bearbeiten")
+                nm-connection-editor &
+                ;;
+            *)
+                target=$(printf '%s' "$choice" | sed -E 's/^..//; s/  \(Standard\)$//')
+                if [ "$target" = "$cur" ]; then
+                    vpn_down "$cur"
+                else
+                    vpn_up "$target"
+                fi
+                refresh_ui
+                ;;
+        esac
         ;;
     *)
-        if active; then
-            printf '{"text":"%s","class":"on","tooltip":"VPN %s aktiv\\nKlick: trennen"}\n' "$ICON" "$CON"
+        cur=$(active_vpn)
+        if [ -n "$cur" ]; then
+            printf '{"text":"%s","class":"on","tooltip":"VPN %s aktiv\\nKlick: trennen"}\n' "$ICON" "$cur"
         else
             printf '{"text":"%s","class":"off","tooltip":"VPN aus\\nKlick: über die Fritzbox verbinden"}\n' "$ICON"
         fi

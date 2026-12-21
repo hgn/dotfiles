@@ -304,6 +304,7 @@ Singleton {
     property string netIp: ""
     property int wifiSignal: 0
     property bool vpnActive: false
+    property string vpnName: ""
 
     function wifiIcon(sig) {
         if (sig >= 75) return 0xF0928
@@ -316,7 +317,7 @@ Singleton {
         id: netProc
         command: ["sh", "-c",
             "active=$(nmcli -t -f NAME,TYPE,DEVICE connection show --active 2>/dev/null); " +
-            "printf '%s\\n' \"$active\" | awk -F: '$1==\"fritz-wg\" {f=1} END{print \"VPN \" (f+0)}'; " +
+            "printf '%s\\n' \"$active\" | awk -F: '$2==\"wireguard\" {n=$1; exit} END{print \"VPN \" n}'; " +
             "devline=$(printf '%s\\n' \"$active\" | awk -F: '$2==\"802-11-wireless\"{print \"wifi|\"$1\"|\"$3; exit} $2==\"802-3-ethernet\"{print \"ethernet|\"$1\"|\"$3; exit}'); " +
             "iface=${devline##*|}; " +
             "echo \"NET ${devline:-offline||}\"; " +
@@ -337,8 +338,9 @@ Singleton {
     function parseNet(t) {
         for (const raw of t.trim().split("\n")) {
             const line = raw.trim()
-            if (line.startsWith("VPN ")) {
-                vpnActive = line.slice(4).trim() === "1"
+            if (line.startsWith("VPN")) {
+                vpnName = line.slice(3).trim()
+                vpnActive = vpnName.length > 0
             } else if (line.startsWith("NET ")) {
                 const parts = line.slice(4).split("|")
                 const typ = parts[0] || "offline"
@@ -360,6 +362,9 @@ Singleton {
     function toggleVpn() {
         run(home + "/.local/share/wm/bin/wm-vpn toggle")
         vpnRefreshTimer.restart()
+    }
+    function openVpnMenu() {
+        run(home + "/.local/share/wm/bin/wm-vpn menu")
     }
     Timer { id: vpnRefreshTimer; interval: 1500; onTriggered: store.refreshNet() }
 
@@ -593,6 +598,7 @@ Singleton {
                 dnd: store.dnd,
                 notifications: store.notifications.length,
                 vpn: store.vpnActive,
+                vpnName: store.vpnName,
                 bat: store.batPercent,
                 profile: store.powerProfile
             })

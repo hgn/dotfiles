@@ -3,25 +3,25 @@
 -- Reference: /usr/share/hypr/hyprland.lua, https://wiki.hypr.land/configuring/
 
 local home     = os.getenv("HOME")
-local runtime  = os.getenv("XDG_RUNTIME_DIR") or "/tmp"
 local wm       = home .. "/.local/share/wm/bin/"
-local terminal = "alacritty --config-file " .. home .. "/.config/alacritty/wm.toml"
+local terminal = "kitty"
 local menu     = "qs ipc call shell launcher"
 
--- Warm Alacritty daemon helper: one persistent daemon per workspace theme socket
--- so ALT+Return opens a new window in ~15 ms via IPC instead of cold-starting.
-local function alacritty_cfg(name)
-    if name == "wm" then return home .. "/.config/alacritty/wm.toml" end
-    return home .. "/.config/alacritty/ws-" .. name .. ".toml"
+-- Kitty single-instance helper: one persistent instance-group per workspace theme
+-- so ALT+Return opens a new window in ~30 ms instead of cold-starting.
+local function kitty_cmd(name, extra_opts)
+    local cmd = terminal .. " -1 --instance-group=" .. name
+    if name ~= "main" and name ~= "glass" then
+        cmd = cmd .. " -c " .. home .. "/.config/kitty/ws-" .. name .. ".conf"
+    end
+    if extra_opts and extra_opts ~= "" then
+        cmd = cmd .. " " .. extra_opts
+    end
+    return cmd
 end
-local function alacritty_sock(name)
-    return runtime .. "/alacritty-" .. name .. ".sock"
-end
-local function warm_alacritty(name)
-    local sock = alacritty_sock(name)
-    local cfg  = alacritty_cfg(name)
-    hl.exec_cmd("sh -c 'alacritty msg -s \"" .. sock .. "\" get-config >/dev/null 2>&1"
-        .. " || { rm -f \"" .. sock .. "\"; exec alacritty --daemon --socket \"" .. sock .. "\" --config-file \"" .. cfg .. "\"; }'")
+local function warm_kitty(name, extra_opts)
+    local cmd = kitty_cmd(name, extra_opts) .. " --start-as=hidden"
+    hl.exec_cmd("sh -c 'ss -xl 2>/dev/null | grep -q \"@kitty-ipc-$(id -u)-" .. name .. "\" || exec " .. cmd .. "'")
 end
 
 ------------------
@@ -56,12 +56,15 @@ hl.on("hyprland.start", function()
     -- clipboard history (text & images) -> SUPER+C opens fuzzel picker
     hl.exec_cmd("wl-paste --type text --watch cliphist store")
     hl.exec_cmd("wl-paste --type image --watch cliphist store")
-    -- warm Alacritty daemon instances for instant (~15 ms) ALT+Return windows
-    warm_alacritty("ink")
-    warm_alacritty("phosphor")
-    warm_alacritty("wm")
+    -- warm 3 shared kitty daemons for instant (~10 ms) ALT+Return across all workspaces:
+    --   ink      -> WS 1, WS 4, fuzzel, Quickshell
+    --   rose     -> WS 2 & WS 3
+    --   phosphor -> WS 5 & WS 6
+    warm_kitty("ink")
+    warm_kitty("rose")
+    warm_kitty("phosphor")
     -- drop-down terminal lives in the special workspace "term"
-    hl.exec_cmd(terminal .. " --class dropterm -o font.size=15 -o window.opacity=0.7", { workspace = "special:term silent" })
+    hl.exec_cmd(terminal .. " --class dropterm -o font_size=15 -o background_opacity=0.7", { workspace = "special:term silent" })
 end)
 
 -----------------------
@@ -87,9 +90,9 @@ hl.config({
         orientation = "left",
     },
 
-    -- scrolling layout (default): new columns 90% of the screen wide
+    -- scrolling layout (default): new columns 100% of the screen wide
     scrolling = {
-        column_width = 0.94,
+        column_width = 1.0,
         explicit_column_widths = "0.5, 1.0",
         fullscreen_on_one_column = false,   -- a single window keeps its column width (so SUPER+R works)
         wrap_focus = false,
@@ -210,7 +213,7 @@ hl.gesture({ fingers = 3, direction = "horizontal", action = "workspace" })
 -----------------------------------
 -- Every workspace is its own "room". Only one workspace is visible at a time
 -- (beamer mirrors), so the global look is switched on workspace change.
--- term = alacritty colors for ALT+Return: ~/.config/alacritty/ws-<term>.toml
+-- term = kitty colors for ALT+Return: ~/.config/kitty/ws-<term>.conf
 local GRAD_NEON  = { colors = { "rgba(ff7edbff)", "rgba(bb9af7ff)", "rgba(36f9f6ff)" }, angle = 45 }
 
 local BASE = {
@@ -238,8 +241,8 @@ local THEMES = {
                        shadow = { range = 26, offset = { 0, 6 }, color = "rgba(1a1826aa)", color_inactive = "rgba(1a182655)" },
                        glow = { enabled = true, range = 10, color = "rgba(ea9a9733)" } },
     } },
-    -- 3 synthwave: neon gradient, glow, glass
-    synth = { term = "synth", cfg = {
+    -- 3 synthwave: neon gradient, glow, glass (shares rose kitty daemon with WS 2)
+    synth = { term = "rose", cfg = {
         general = { border_size = 3, col = { active_border = GRAD_NEON, inactive_border = "rgba(41486866)" } },
         decoration = { rounding = 14, inactive_opacity = 0.85,
                        shadow = { range = 28, offset = { 0, 6 }, color = "rgba(0b0b12bb)", color_inactive = "rgba(0b0b1266)" },
@@ -260,9 +263,9 @@ local THEMES = {
                        glow = { enabled = true, range = 12, color = "rgba(33ff6650)" },
                        wobble = { enabled = false } },
     } },
-    -- 5 glass: scrolling, no bar, edge to edge, no borders, fully opaque,
-    -- standard alacritty colors (wm.toml) without transparency, hard & instant (no wobble/animations)
-    glass = { term = nil, term_opts = "-o window.opacity=1.0", still = true, hide_bar = true, cfg = {
+    -- 5 glass: scrolling, no bar, edge to edge, no borders, hard & instant (no wobble/animations)
+    -- shares phosphor kitty daemon with WS 6
+    glass = { term = "phosphor", still = true, hide_bar = true, cfg = {
         general = { gaps_in = 0, gaps_out = 0, border_size = 0 },
         decoration = { rounding = 0, active_opacity = 1.0, inactive_opacity = 1.0,
                        shadow = { enabled = false },
@@ -342,18 +345,17 @@ function theme_blur()
     return merge(BASE.decoration.blur, (t.cfg.decoration or {}).blur or {})
 end
 
--- ALT+Return: instant terminal in the colors of the current workspace via daemon IPC
+-- ALT+Return: instant kitty window in the colors of the current workspace.
+-- If the hidden daemon for this workspace isn't running yet, start it first so
+-- closing the window keeps the daemon warm for all future ALT+Return presses.
 local function spawn_terminal()
     local t = theme_for(hl.get_active_workspace())
-    local name = t.term or "wm"
-    local sock = alacritty_sock(name)
-    local cfg  = alacritty_cfg(name)
-    local opts = (t.term == nil and t.term_opts and t.term_opts ~= "") and (" " .. t.term_opts) or ""
-    -- Fast path: IPC to warm daemon (~15 ms). Self-healing fallback starts daemon on demand.
-    hl.exec_cmd("sh -c 'alacritty msg -s \"" .. sock .. "\" create-window" .. opts .. " 2>/dev/null"
-        .. " || { rm -f \"" .. sock .. "\"; alacritty --daemon --socket \"" .. sock .. "\" --config-file \"" .. cfg .. "\" >/dev/null 2>&1 & "
-        .. "i=0; while [ ! -S \"" .. sock .. "\" ] && [ $i -lt 50 ]; do sleep 0.02; i=$((i+1)); done; "
-        .. "alacritty msg -s \"" .. sock .. "\" create-window" .. opts .. "; }'")
+    local name = t.term or "main"
+    local cmd = kitty_cmd(name, t.term_opts)
+    hl.exec_cmd("sh -c 'if ! ss -xl 2>/dev/null | grep -q \"@kitty-ipc-$(id -u)-" .. name .. "\"; then "
+        .. cmd .. " --start-as=hidden >/dev/null 2>&1 & "
+        .. "i=0; while ! ss -xl 2>/dev/null | grep -q \"@kitty-ipc-$(id -u)-" .. name .. "\" && [ $i -lt 50 ]; do sleep 0.05; i=$((i+1)); done; "
+        .. "fi; exec " .. cmd .. "'")
 end
 
 ---------------------
@@ -442,7 +444,7 @@ hl.bind("SUPER + Return", function()
         if w.class == "dropterm" then running = true end
     end
     if not running then
-        hl.exec_cmd(terminal .. " --class dropterm -o font.size=15 -o window.opacity=0.7", { workspace = "special:term" })
+        hl.exec_cmd(terminal .. " --class dropterm -o font_size=15 -o background_opacity=0.7", { workspace = "special:term" })
     else
         hl.dispatch(hl.dsp.workspace.toggle_special("term"))
     end

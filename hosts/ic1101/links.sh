@@ -5,7 +5,15 @@ link hosts/ic1101/hypr                  "$HOME/.config/hypr"
 link hosts/ic1101/quickshell            "$HOME/.config/quickshell"
 link hosts/ic1101/fuzzel                "$HOME/.config/fuzzel"
 
-# Alacritty base + Hyprland workspace themes
+# Kitty host override (included by common/kitty.conf via globinclude) + workspace themes
+link hosts/ic1101/kitty/local.conf      "$HOME/.config/kitty/local.conf"
+link hosts/ic1101/kitty/ws-ink.conf     "$HOME/.config/kitty/ws-ink.conf"
+link hosts/ic1101/kitty/ws-rose.conf    "$HOME/.config/kitty/ws-rose.conf"
+link hosts/ic1101/kitty/ws-synth.conf   "$HOME/.config/kitty/ws-synth.conf"
+link hosts/ic1101/kitty/ws-phosphor.conf "$HOME/.config/kitty/ws-phosphor.conf"
+link hosts/ic1101/kitty/ws-gruvbox.conf "$HOME/.config/kitty/ws-gruvbox.conf"
+
+# Alacritty base + Hyprland workspace themes (fallback)
 link hosts/ic1101/alacritty             "$HOME/.config/alacritty"
 
 # GTK-3 / GTK-4 Tokyo Night dark styling & MIME defaults

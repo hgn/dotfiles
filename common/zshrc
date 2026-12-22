@@ -237,6 +237,7 @@ if [[ -n $WAYLAND_DISPLAY ]]; then
 else
     alias imv='imv-x11'
 fi
+(( $+commands[kitten] )) && alias icat='kitten icat'
 
 if (( $+commands[eza] )); then
     alias l='eza -bl -s newest --icons=auto --color=auto --time-style=long-iso'

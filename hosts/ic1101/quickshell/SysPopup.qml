@@ -115,10 +115,10 @@ PopupCard {
         color: hovered ? Theme.hl : Theme.surface
         border.width: 1
         border.color: Theme.border
-        Txt { text: "alacritty -e htop"; size: 13; color: Theme.fg }
+        Txt { text: "kitty -e htop"; size: 13; color: Theme.fg }
         onClicked: {
             Store.sysOpen = false
-            Store.run("alacritty --config-file " + Store.home + "/.config/alacritty/wm.toml -e htop")
+            Store.run("kitty -1 --instance-group=ink -c " + Store.home + "/.config/kitty/ws-ink.conf -e htop")
         }
     }
 }

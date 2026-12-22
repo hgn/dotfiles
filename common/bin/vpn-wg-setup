@@ -6,6 +6,13 @@
 set -euo pipefail
 
 PASS_PREFIX="tech/proton-vpn-wg"
+TMPDIR_CLEANUP=""
+cleanup() {
+    if [ -n "${TMPDIR_CLEANUP:-}" ]; then
+        rm -rf -- "$TMPDIR_CLEANUP"
+    fi
+}
+trap cleanup EXIT
 
 usage() {
     cat <<'EOF'
@@ -114,10 +121,9 @@ cmd_import() {
     fi
     [ ${#profiles[@]} -gt 0 ] || { echo "Keine Profile in pass ($PASS_PREFIX) gefunden." >&2; exit 1; }
 
-    local tmpdir
-    tmpdir=$(mktemp -d)
+    TMPDIR_CLEANUP=$(mktemp -d)
+    local tmpdir="$TMPDIR_CLEANUP"
     chmod 700 "$tmpdir"
-    trap 'rm -rf "$tmpdir"' EXIT
 
     local p conf
     for p in "${profiles[@]}"; do
@@ -161,10 +167,9 @@ cmd_zip() {
     mapfile -t profiles < <(pass_profiles)
     [ ${#profiles[@]} -gt 0 ] || { echo "Keine Profile in pass ($PASS_PREFIX) gefunden." >&2; exit 1; }
 
-    local tmpdir
-    tmpdir=$(mktemp -d)
+    TMPDIR_CLEANUP=$(mktemp -d)
+    local tmpdir="$TMPDIR_CLEANUP"
     chmod 700 "$tmpdir"
-    trap 'rm -rf "$tmpdir"' EXIT
 
     local p
     for p in "${profiles[@]}"; do

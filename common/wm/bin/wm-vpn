@@ -98,7 +98,7 @@ case "${1:-status}" in
             [ "$v" = "$cur" ] && mark=" "
             suffix=""
             [ "$v" = "$DEFAULT_CON" ] && suffix="  (Standard)"
-            entries+=$(printf '%s%s%s\n' "$mark" "$v" "$suffix")
+            entries+="${mark}${v}${suffix}"$'\n'
         done
         entries+="  Verbindungen bearbeiten"
 

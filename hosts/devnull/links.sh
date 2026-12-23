@@ -27,3 +27,7 @@ link hosts/devnull/solaar/rules.yaml    "$HOME/.config/solaar/rules.yaml"
 link hosts/devnull/systemd/user/email-sync.service   "$HOME/.config/systemd/user/email-sync.service"
 link hosts/devnull/systemd/user/email-sync.timer     "$HOME/.config/systemd/user/email-sync.timer"
 link hosts/devnull/systemd/user/goimapnotify.service "$HOME/.config/systemd/user/goimapnotify.service"
+
+# On-demand WayVNC remote desktop (localhost-only, accessed via SSH tunnel)
+link hosts/devnull/wayvnc                            "$HOME/.config/wayvnc"
+link hosts/devnull/systemd/user/wayvnc.service       "$HOME/.config/systemd/user/wayvnc.service"

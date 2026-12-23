@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Connect to a remote Hyprland desktop over an SSH-tunneled wayvnc session using Remmina.
+#
+# Usage:
+#   remote-desktop [ssh-host]        # default host: devnull (or $REMOTE_DESKTOP_HOST)
+#   remote-desktop --keep [ssh-host] # leave wayvnc running on host after closing Remmina
+#   remote-desktop --stop [ssh-host] # stop wayvnc on host and exit
+
+set -euo pipefail
+
+KEEP=0
+ACTION="connect"
+HOST="${REMOTE_DESKTOP_HOST:-devnull}"
+LOCAL_PORT="${REMOTE_DESKTOP_PORT:-5900}"
+REMOTE_PORT=5900
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --keep) KEEP=1; shift ;;
+        --stop) ACTION="stop"; shift ;;
+        -p|--port) LOCAL_PORT="${2:?missing port}"; shift 2 ;;
+        -h|--help)
+            sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        -*)
+            echo "Unbekannte Option: $1" >&2
+            exit 2
+            ;;
+        *)
+            HOST="$1"
+            shift
+            ;;
+    esac
+done
+
+if [[ "$ACTION" == "stop" ]]; then
+    ssh "$HOST" "systemctl --user stop wayvnc.service"
+    echo "wayvnc auf $HOST gestoppt."
+    exit 0
+fi
+
+if ! command -v remmina >/dev/null 2>&1; then
+    cat >&2 <<'EOF'
+Remmina ist nicht installiert. Bitte installieren mit:
+  sudo apt install remmina remmina-plugin-vnc
+EOF
+    exit 1
+fi
+
+TUNNEL_PID=""
+STARTED_REMOTE=0
+
+cleanup() {
+    if [[ -n "$TUNNEL_PID" ]] && kill -0 "$TUNNEL_PID" 2>/dev/null; then
+        kill "$TUNNEL_PID" 2>/dev/null || true
+        wait "$TUNNEL_PID" 2>/dev/null || true
+    fi
+    if [[ "$KEEP" -eq 0 && "$STARTED_REMOTE" -eq 1 ]]; then
+        ssh -o ConnectTimeout=3 "$HOST" "systemctl --user stop wayvnc.service" >/dev/null 2>&1 || true
+    fi
+}
+trap cleanup EXIT INT TERM
+
+echo "Starte wayvnc auf $HOST..."
+ssh "$HOST" "systemctl --user start wayvnc.service"
+STARTED_REMOTE=1
+
+echo "Öffne SSH-Tunnel (127.0.0.1:${LOCAL_PORT} -> ${HOST}:127.0.0.1:${REMOTE_PORT})..."
+ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
+    -L "127.0.0.1:${LOCAL_PORT}:127.0.0.1:${REMOTE_PORT}" "$HOST" &
+TUNNEL_PID=$!
+
+# Wait until the forwarded port accepts connections
+for _ in $(seq 1 30); do
+    if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+        echo "SSH-Tunnel konnte nicht aufgebaut werden (Port $LOCAL_PORT evtl. belegt)." >&2
+        exit 1
+    fi
+    if (exec 3<>"/dev/tcp/127.0.0.1/${LOCAL_PORT}") 2>/dev/null; then
+        exec 3>&- 3<&-
+        break
+    fi
+    sleep 0.2
+done
+
+echo "Starte Remmina..."
+remmina -c "vnc://127.0.0.1:${LOCAL_PORT}"

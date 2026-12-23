@@ -1,0 +1,7 @@
+# wayvnc configuration for desktop "devnull"
+# Bound strictly to localhost; remote access goes through an SSH tunnel
+# (see ~/bin/remote-desktop on ic1101).
+address=127.0.0.1
+port=5900
+enable_auth=false
+xkb_layout=de

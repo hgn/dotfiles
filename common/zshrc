@@ -18,7 +18,6 @@ export GOPATH="$HOME/src/code/go"
 path=(
     "$HOME/.local/bin"
     "$HOME/.cargo/bin"
-    "$HOME/bin"
     /usr/local/bin
     $path
     /sbin

@@ -85,19 +85,19 @@ else
 fi
 
 # Notify about newly arrived unread emails in INBOX (sender + subject)
-if [[ -x "$HOME/bin/email-notify" ]]; then
+if [[ -x "$HOME/.local/bin/email-notify" ]]; then
     NEW_INBOX_IDS=$(comm -13 "$BEFORE_INBOX" <(notmuch search --output=messages 'folder:INBOX and tag:unread' 2>/dev/null | sort -u))
     if [[ -n "$NEW_INBOX_IDS" ]]; then
-        printf '%s\n' "$NEW_INBOX_IDS" | "$HOME/bin/email-notify" --stdin
+        printf '%s\n' "$NEW_INBOX_IDS" | "$HOME/.local/bin/email-notify" --stdin
     fi
 fi
 
 if [[ $FAST -eq 0 ]]; then
-    ~/bin/email-classify
+    ~/.local/bin/email-classify
 
     KILLED=$(notmuch count tag:killed)
     if [ "$KILLED" -gt 0 ]; then
-        ~/bin/email-cleanup
+        ~/.local/bin/email-cleanup
         if [[ $USE_MBSYNC -eq 1 ]]; then
             # Only push local deletions/flag changes back to IMAP (much faster than full re-sync)
             mbsync -q --push main
@@ -107,7 +107,7 @@ if [[ $FAST -eq 0 ]]; then
     fi
 
     if [ "$DIFF" -gt 0 ]; then
-        ~/bin/email-import-contact-from-maildir.py
+        ~/.local/bin/email-import-contact-from-maildir.py
     fi
 
     # Compact the notmuch Xapian database once every 30 days to reclaim freed blocks

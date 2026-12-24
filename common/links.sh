@@ -1,6 +1,10 @@
 # Common dotfiles (shared across all hosts: CLI, editors, scripts, shared WM helpers)
 
-link common/bin                         "$HOME/bin"
+ensure_dir                              "$HOME/.local/bin"
+for _bin in "$DOTDIR/common/bin/"*; do
+  [ -f "$_bin" ] || continue
+  link "common/bin/$(basename "$_bin")" "$HOME/.local/bin/$(basename "$_bin")"
+done
 link common/zshrc                       "$HOME/.zshrc"
 link common/dircolors                   "$HOME/.dircolors"
 link common/gitconfig                   "$HOME/.gitconfig"

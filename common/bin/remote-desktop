@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
-# Connect to a remote Hyprland desktop over an SSH-tunneled wayvnc session using Remmina.
+# Connect to a remote Hyprland desktop over an SSH-tunneled wayvnc session.
+# Defaults to wlvncc (Wayland native + Open H.264), with TigerVNC as option/fallback.
 #
 # Usage:
-#   remote-desktop [ssh-host]        # default host: devnull (or $REMOTE_DESKTOP_HOST)
-#   remote-desktop --keep [ssh-host] # leave wayvnc running on host after closing Remmina
-#   remote-desktop --stop [ssh-host] # stop wayvnc on host and exit
+#   remote-desktop [ssh-host]            # default: devnull (or $REMOTE_DESKTOP_HOST), wlvncc
+#   remote-desktop --tigervnc [ssh-host] # use TigerVNC (xtigervncviewer) instead of wlvncc
+#   remote-desktop --inhibit [ssh-host]  # forward compositor shortcuts (e.g. Super) to remote
+#   remote-desktop --keep [ssh-host]     # leave wayvnc running on host after closing client
+#   remote-desktop --stop [ssh-host]     # stop wayvnc on host and exit
 
 set -euo pipefail
 
 KEEP=0
+INHIBIT=0
+CLIENT="auto"
 ACTION="connect"
 HOST="${REMOTE_DESKTOP_HOST:-devnull}"
 LOCAL_PORT="${REMOTE_DESKTOP_PORT:-5900}"
@@ -18,9 +23,12 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --keep) KEEP=1; shift ;;
         --stop) ACTION="stop"; shift ;;
+        --inhibit|-i) INHIBIT=1; shift ;;
+        --wlvncc) CLIENT="wlvncc"; shift ;;
+        --tigervnc|--vncviewer) CLIENT="tigervnc"; shift ;;
         -p|--port) LOCAL_PORT="${2:?missing port}"; shift 2 ;;
         -h|--help)
-            sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         -*)
@@ -40,11 +48,20 @@ if [[ "$ACTION" == "stop" ]]; then
     exit 0
 fi
 
-if ! command -v remmina >/dev/null 2>&1; then
-    cat >&2 <<'EOF'
-Remmina ist nicht installiert. Bitte installieren mit:
-  sudo apt install remmina remmina-plugin-vnc
-EOF
+if [[ "$CLIENT" == "auto" ]]; then
+    if command -v wlvncc >/dev/null 2>&1; then
+        CLIENT="wlvncc"
+    elif command -v vncviewer >/dev/null 2>&1; then
+        CLIENT="tigervnc"
+    else
+        echo "Kein VNC-Client gefunden (weder wlvncc noch tigervnc-viewer)." >&2
+        exit 1
+    fi
+elif [[ "$CLIENT" == "wlvncc" ]] && ! command -v wlvncc >/dev/null 2>&1; then
+    echo "wlvncc ist nicht im PATH." >&2
+    exit 1
+elif [[ "$CLIENT" == "tigervnc" ]] && ! command -v vncviewer >/dev/null 2>&1; then
+    echo "tigervnc-viewer (vncviewer) ist nicht installiert." >&2
     exit 1
 fi
 
@@ -67,7 +84,7 @@ ssh "$HOST" "systemctl --user start wayvnc.service"
 STARTED_REMOTE=1
 
 echo "Öffne SSH-Tunnel (127.0.0.1:${LOCAL_PORT} -> ${HOST}:127.0.0.1:${REMOTE_PORT})..."
-ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
+ssh -N -o Compression=no -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
     -L "127.0.0.1:${LOCAL_PORT}:127.0.0.1:${REMOTE_PORT}" "$HOST" &
 TUNNEL_PID=$!
 
@@ -84,5 +101,12 @@ for _ in $(seq 1 30); do
     sleep 0.2
 done
 
-echo "Starte Remmina..."
-remmina -c "vnc://127.0.0.1:${LOCAL_PORT}"
+if [[ "$CLIENT" == "wlvncc" ]]; then
+    echo "Starte wlvncc (Open H.264)..."
+    args=(-d -n -e "open-h264,tight,copyrect")
+    [[ "$INHIBIT" -eq 1 ]] && args+=(-i)
+    wlvncc "${args[@]}" 127.0.0.1 "${LOCAL_PORT}"
+else
+    echo "Starte TigerVNC (vncviewer)..."
+    vncviewer -CompressLevel=1 -QualityLevel=7 -RemoteResize=0 "127.0.0.1:${LOCAL_PORT}"
+fi

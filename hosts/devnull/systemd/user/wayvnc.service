@@ -5,6 +5,6 @@ ConditionEnvironment=WAYLAND_DISPLAY
 [Service]
 Type=simple
 ExecStartPre=-/home/pfeifer/.local/share/wm/bin/wm-idle on
-ExecStart=/usr/bin/wayvnc --config=%h/.config/wayvnc/config --output=HDMI-A-2 --name=devnull --render-cursor
+ExecStart=/usr/bin/wayvnc --config=%h/.config/wayvnc/config --output=HDMI-A-2 --name=devnull --gpu --render-cursor
 Restart=on-failure
 RestartSec=2

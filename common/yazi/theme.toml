@@ -1,5 +1,5 @@
 # Yazi Tokyo Night / Amethyst theme (matches Hyprland, Quickshell & Fuzzel)
-"$schema" = "https://yazi-rs.github.io/schemas/theme.json"
+#:schema https://yazi-rs.github.io/schemas/theme.json
 
 [mgr]
 cwd = { fg = "#7dcfff", bold = true }

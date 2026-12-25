@@ -1,5 +1,5 @@
 # Yazi configuration (shared across devnull & ic1101)
-"$schema" = "https://yazi-rs.github.io/schemas/yazi.json"
+#:schema https://yazi-rs.github.io/schemas/yazi.json
 
 [mgr]
 ratio          = [1, 4, 3]
@@ -24,25 +24,25 @@ image_quality   = 80
 
 [opener]
 edit = [
-    { run = 'nvim "$@"', block = true, desc = "nvim" },
+    { run = 'nvim %s', block = true, desc = "nvim" },
 ]
 pdf = [
-    { run = 'setsid -f papers "$@" >/dev/null 2>&1 </dev/null', orphan = true, desc = "papers" },
+    { run = 'setsid -f papers %s >/dev/null 2>&1 </dev/null', orphan = true, desc = "papers" },
 ]
 image = [
-    { run = 'setsid -f feh --auto-zoom "$@" >/dev/null 2>&1 </dev/null', orphan = true, desc = "feh" },
+    { run = 'setsid -f feh --auto-zoom %s >/dev/null 2>&1 </dev/null', orphan = true, desc = "feh" },
 ]
 video = [
-    { run = 'setsid -f mpv "$@" >/dev/null 2>&1 </dev/null', orphan = true, desc = "mpv" },
+    { run = 'setsid -f mpv %s >/dev/null 2>&1 </dev/null', orphan = true, desc = "mpv" },
 ]
 audio = [
-    { run = 'mpv --no-video "$@"', block = true, desc = "mpv (audio)" },
+    { run = 'mpv --no-video %s', block = true, desc = "mpv (audio)" },
 ]
 browser = [
-    { run = 'setsid -f firefox "$@" >/dev/null 2>&1 </dev/null', orphan = true, desc = "firefox" },
+    { run = 'setsid -f firefox %s >/dev/null 2>&1 </dev/null', orphan = true, desc = "firefox" },
 ]
 open = [
-    { run = 'setsid -f xdg-open "$1" >/dev/null 2>&1 </dev/null', orphan = true, desc = "xdg-open" },
+    { run = 'setsid -f xdg-open %s1 >/dev/null 2>&1 </dev/null', orphan = true, desc = "xdg-open" },
 ]
 
 [open]

@@ -169,9 +169,16 @@ au("BufReadPost", {
 -- defined on ColorScheme: ":colorscheme" clears all highlight groups, so a
 -- plain ":highlight" before it would be wiped (that was the old bug)
 local wsgrp = vim.api.nvim_create_augroup('ExtraWhitespaceHL', { clear = true })
+local function clear_ws_hl()
+  if vim.w._extra_ws_id then
+    pcall(vim.fn.matchdelete, vim.w._extra_ws_id)
+    vim.w._extra_ws_id = nil
+  end
+end
 local function refresh_ws_hl()
-  if vim.b._extra_ws_id then pcall(vim.fn.matchdelete, vim.b._extra_ws_id) end
-  vim.b._extra_ws_id = vim.fn.matchadd('ExtraWhitespace', [[\s\+$\|\s\+\ze\t]])
+  clear_ws_hl()
+  if vim.bo.buftype ~= '' then return end
+  vim.w._extra_ws_id = vim.fn.matchadd('ExtraWhitespace', [[\s\+$]])
 end
 vim.api.nvim_create_autocmd({ 'BufEnter','BufWinEnter','WinEnter','InsertLeave' }, {
   group = wsgrp,
@@ -181,7 +188,7 @@ vim.api.nvim_create_autocmd({ 'BufEnter','BufWinEnter','WinEnter','InsertLeave' 
 vim.api.nvim_create_autocmd('ColorScheme', {
   group = wsgrp,
   callback = function()
-    vim.api.nvim_set_hl(0, 'ExtraWhitespace', { bg = '#ff5555' })
+    vim.api.nvim_set_hl(0, 'ExtraWhitespace', { bg = '#44323a' })
     -- shade.nvim replacement: inactive windows a touch darker
     vim.api.nvim_set_hl(0, 'NormalNC', { bg = '#21222c' })
   end,
@@ -189,9 +196,7 @@ vim.api.nvim_create_autocmd('ColorScheme', {
 vim.api.nvim_create_autocmd('InsertEnter', {
   group = wsgrp,
   pattern = '*',
-  callback = function()
-    if vim.b._extra_ws_id then pcall(vim.fn.matchdelete, vim.b._extra_ws_id); vim.b._extra_ws_id = nil end
-  end,
+  callback = clear_ws_hl,
 })
 
 -- Per-language tabs/indents
@@ -591,14 +596,14 @@ vim.api.nvim_set_hl(0, 'CursorColumn', { bg = '#2d2f3f' })
 ------------------------------------------------------------
 -- Language-specific globals (c/perl/python highlighting)
 ------------------------------------------------------------
-vim.g.c_space_errors = 1
 vim.g.c_ansi_typedefs = 1
 vim.g.c_ansi_constants = 1
 vim.g.c_no_bracket_error = 1
 vim.g.c_no_curly_error = 1
 vim.g.c_comment_strings = 1
 vim.g.c_gnu = 1
-vim.g.python_highlight_all = 1
+-- keep Python constant highlighting without python_space_error_highlight
+vim.g.python_constant_highlight = 1
 vim.g.perl_extended_vars = 1
 
 

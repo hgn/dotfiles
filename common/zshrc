@@ -322,6 +322,9 @@ alias gitb='git branch --sort=-committerdate | fzf --height=20% | xargs -r git c
 alias mail-classify='email-classify'
 alias mail-cleanup='email-cleanup'
 
+# Modern Matrix digital rain (neo)
+(( $+commands[neo] )) && alias cmatrix='neo -a -D -M 1'
+
 [ -x /usr/bin/lesspipe ] && eval "$(lesspipe)"
 
 ## FUNCTIONS

@@ -202,6 +202,9 @@ _pdf_completion() {
 }
 compdef _pdf_completion papers xpdf
 
+# Override zsh's default _mtools completion for our mcd() function
+compdef _directories mcd
+
 ## PROMPT
 
 # Native Zsh conditional prompt: green $ on exit 0, red $ on non-zero exit
@@ -658,6 +661,48 @@ fi
 # (only zsh-syntax-highlighting needs to be sourced after all ZLE widgets).
 if (( $+commands[zoxide] )); then
     eval "$(zoxide init zsh --cmd cd)"
+
+    # Track the most recently visited directories (LRU/MRU) so freshly created
+    # project dirs appear at the top of `cdi` before they build zoxide score.
+    _recent_dirs_file="${XDG_CACHE_HOME:-$HOME/.cache}/zsh-recent-dirs"
+    _recent_dirs_chpwd() {
+        [[ $PWD == $HOME || $PWD == / || $PWD == /mnt/crypt(|/*) ]] && return
+        local -a dirs
+        local -aU unique
+        [[ -r $_recent_dirs_file ]] && dirs=("${(@f)$(<$_recent_dirs_file)}")
+        unique=("$PWD" "${(@)dirs:#}")
+        unique=("${unique[@]:0:10}")
+        [[ -d ${_recent_dirs_file:h} ]] || mkdir -p -- "${_recent_dirs_file:h}"
+        print -rl -- "${unique[@]}" >| "${_recent_dirs_file}.tmp.$$" &&
+            command mv -f -- "${_recent_dirs_file}.tmp.$$" "$_recent_dirs_file"
+    }
+    add-zsh-hook chpwd _recent_dirs_chpwd
+
+    cdi() {
+        __zoxide_doctor
+        local -a recent=()
+        local -A seen=()
+        local line dir result
+        if [[ -r $_recent_dirs_file ]]; then
+            while IFS= read -r dir; do
+                [[ -n $dir && $dir != $PWD && -d $dir ]] || continue
+                recent+=("$dir")
+                seen[$dir]=1
+                (( ${#recent} >= 5 )) && break
+            done < "$_recent_dirs_file"
+        fi
+        result=$({
+            for dir in "${recent[@]}"; do
+                printf '%6s %s\n' 'recent' "$dir"
+            done
+            command zoxide query -ls --exclude "$PWD" 2>/dev/null | while IFS= read -r line; do
+                dir="${${line## ##}#* }"
+                [[ -z ${seen[$dir]} ]] && print -r -- "$line"
+            done
+        } | fzf --nth=2.. --tiebreak=index --query="$*") || return
+        dir="${${result## ##}#* }"
+        [[ -n $dir ]] && __zoxide_cd "$dir"
+    }
 fi
 
 ## ZSH PLUGINS

@@ -662,45 +662,113 @@ fi
 if (( $+commands[zoxide] )); then
     eval "$(zoxide init zsh --cmd cd)"
 
-    # Track the most recently visited directories (LRU/MRU) so freshly created
-    # project dirs appear at the top of `cdi` before they build zoxide score.
+    # Track the most recently visited directories (LRU/MRU) with timestamps so
+    # freshly created project dirs appear at the top of `cdi` before they build zoxide score.
+    zmodload -F zsh/datetime p:EPOCHSECONDS 2>/dev/null
     _recent_dirs_file="${XDG_CACHE_HOME:-$HOME/.cache}/zsh-recent-dirs"
     _recent_dirs_chpwd() {
         [[ $PWD == $HOME || $PWD == / || $PWD == /mnt/crypt(|/*) ]] && return
-        local -a dirs
-        local -aU unique
-        [[ -r $_recent_dirs_file ]] && dirs=("${(@f)$(<$_recent_dirs_file)}")
-        unique=("$PWD" "${(@)dirs:#}")
-        unique=("${unique[@]:0:10}")
+        local -a out=("${EPOCHSECONDS:-0}"$'\t'"$PWD")
+        local -A seen=([$PWD]=1)
+        local line ts dir
+        if [[ -r $_recent_dirs_file ]]; then
+            while IFS= read -r line; do
+                if [[ $line == *$'\t'* ]]; then
+                    ts="${line%%$'\t'*}"
+                    dir="${line#*$'\t'}"
+                else
+                    ts=0
+                    dir="$line"
+                fi
+                [[ -n $dir && -z ${seen[$dir]} ]] || continue
+                seen[$dir]=1
+                out+=("${ts}"$'\t'"${dir}")
+                (( ${#out} >= 15 )) && break
+            done < "$_recent_dirs_file"
+        fi
         [[ -d ${_recent_dirs_file:h} ]] || mkdir -p -- "${_recent_dirs_file:h}"
-        print -rl -- "${unique[@]}" >| "${_recent_dirs_file}.tmp.$$" &&
+        print -rl -- "${out[@]}" >| "${_recent_dirs_file}.tmp.$$" &&
             command mv -f -- "${_recent_dirs_file}.tmp.$$" "$_recent_dirs_file"
     }
     add-zsh-hook chpwd _recent_dirs_chpwd
 
     cdi() {
         __zoxide_doctor
-        local -a recent=()
+        local -a recent_ts=() recent_dir=()
         local -A seen=()
-        local line dir result
+        local line ts dir score disp parent base age delta result preview_cmd
+        local now=${EPOCHSECONDS:-0}
+
         if [[ -r $_recent_dirs_file ]]; then
-            while IFS= read -r dir; do
+            while IFS= read -r line; do
+                if [[ $line == *$'\t'* ]]; then
+                    ts="${line%%$'\t'*}"
+                    dir="${line#*$'\t'}"
+                else
+                    ts=0
+                    dir="$line"
+                fi
                 [[ -n $dir && $dir != $PWD && -d $dir ]] || continue
-                recent+=("$dir")
+                recent_ts+=("$ts")
+                recent_dir+=("$dir")
                 seen[$dir]=1
-                (( ${#recent} >= 5 )) && break
+                (( ${#recent_dir} >= 5 )) && break
             done < "$_recent_dirs_file"
         fi
+
+        if (( $+commands[eza] )); then
+            preview_cmd='eza --icons=always --color=always --group-directories-first --no-permissions --no-user -l -- {1}'
+        else
+            preview_cmd='ls -lh --group-directories-first --color=always -- {1}'
+        fi
+
         result=$({
-            for dir in "${recent[@]}"; do
-                printf '%6s %s\n' 'recent' "$dir"
+            local i
+            for (( i = 1; i <= ${#recent_dir}; i++ )); do
+                dir="${recent_dir[i]}"
+                ts="${recent_ts[i]}"
+                if (( now > 0 && ts > 0 )); then
+                    delta=$(( now - ts ))
+                    if (( delta < 60 )); then
+                        age="★  now"
+                    elif (( delta < 3600 )); then
+                        printf -v age '★  %2dm' $(( delta / 60 ))
+                    elif (( delta < 86400 )); then
+                        printf -v age '★  %2dh' $(( delta / 3600 ))
+                    else
+                        printf -v age '★  %2dd' $(( delta / 86400 ))
+                    fi
+                else
+                    age="★  new"
+                fi
+                disp="${dir/#$HOME/~}"
+                if [[ $disp == */* ]]; then
+                    parent="${disp%/*}/"
+                    base="${disp##*/}"
+                    printf '%s\t\e[38;2;187;154;247m%s\e[0m\t\e[2m%s\e[0m\e[1m%s\e[0m\n' "$dir" "$age" "$parent" "$base"
+                else
+                    printf '%s\t\e[38;2;187;154;247m%s\e[0m\t\e[1m%s\e[0m\n' "$dir" "$age" "$disp"
+                fi
             done
             command zoxide query -ls --exclude "$PWD" 2>/dev/null | while IFS= read -r line; do
-                dir="${${line## ##}#* }"
-                [[ -z ${seen[$dir]} ]] && print -r -- "$line"
+                line="${line## ##}"
+                score="${line%% *}"
+                dir="${line#* }"
+                [[ -z ${seen[$dir]} ]] || continue
+                disp="${dir/#$HOME/~}"
+                if [[ $disp == */* ]]; then
+                    parent="${disp%/*}/"
+                    base="${disp##*/}"
+                    printf '%s\t\e[2m%6s\e[0m\t\e[2m%s\e[0m\e[1m%s\e[0m\n' "$dir" "$score" "$parent" "$base"
+                else
+                    printf '%s\t\e[2m%6s\e[0m\t\e[1m%s\e[0m\n' "$dir" "$score" "$disp"
+                fi
             done
-        } | fzf --nth=2.. --tiebreak=index --query="$*") || return
-        dir="${${result## ##}#* }"
+        } | fzf --ansi --height=50% --delimiter=$'\t' --tabstop=2 \
+                --with-nth=2.. --nth=2.. --tiebreak=index \
+                --preview="$preview_cmd" --preview-window='right,45%,border-left' \
+                --query="$*") || return
+        dir="${result%%$'\t'*}"
         [[ -n $dir ]] && __zoxide_cd "$dir"
     }
 fi
